@@ -12,4 +12,14 @@ bookingRoutes.get(
   BookingController.getBookingById,
 );
 
+bookingRoutes.post(
+  "/:bookingId/refund/preview",
+  auth("CUSTOMER"),
+  BookingController.refundPreview,
+);
+bookingRoutes.post(
+  "/:bookingId/refund",
+  auth("CUSTOMER"),
+  BookingController.refundConfirm,
+);
 export default bookingRoutes;

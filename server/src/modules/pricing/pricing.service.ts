@@ -176,7 +176,12 @@ const PricingService = {
 
       const ranked = [...allocations].sort((a, b) => {
         if (b.remainder !== a.remainder) return b.remainder - a.remainder;
-        const rowCmp = a.seat.rowName.localeCompare(b.seat.rowName);
+        const rowCmp =
+          a.seat.rowName < b.seat.rowName
+            ? -1
+            : a.seat.rowName > b.seat.rowName
+              ? 1
+              : 0;
         if (rowCmp !== 0) return rowCmp;
         return a.seat.number - b.seat.number;
       });

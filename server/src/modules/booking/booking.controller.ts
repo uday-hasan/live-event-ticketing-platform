@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { catchAsync } from "../../lib/catchAsync.js";
 import { sendResponse } from "../../lib/sendResponse.js";
-import { createBookingSchema } from "./booking.schema.js";
+import { createBookingSchema, refundSeatsSchema } from "./booking.schema.js";
 import BookingService from "./booking.service.js";
 
 const BookingController = {
@@ -39,6 +39,36 @@ const BookingController = {
     sendResponse(res, {
       statusCode: 200,
       message: "Booking retrieved successfully",
+      data: result,
+    });
+  }),
+
+  refundPreview: catchAsync(async (req: Request, res: Response) => {
+    const { seatIds } = refundSeatsSchema.parse(req.body);
+    const result = await BookingService.refundPreview(
+      req.user!.id,
+      req.params.bookingId as string,
+      seatIds,
+    );
+
+    sendResponse(res, {
+      statusCode: 200,
+      message: "Refund preview calculated",
+      data: result,
+    });
+  }),
+
+  refundConfirm: catchAsync(async (req: Request, res: Response) => {
+    const { seatIds } = refundSeatsSchema.parse(req.body);
+    const result = await BookingService.refundConfirm(
+      req.user!.id,
+      req.params.bookingId as string,
+      seatIds,
+    );
+
+    sendResponse(res, {
+      statusCode: 200,
+      message: "Refund processed successfully",
       data: result,
     });
   }),

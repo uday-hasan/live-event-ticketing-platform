@@ -5,6 +5,7 @@ import { HttpError } from "../../middleware/error.js";
 import HoldService from "../hold/hold.service.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import PricingService from "../pricing/pricing.service.js";
+import { refundPerSeat } from "../pricing/refund.js";
 
 const bookingDetailInclude = {
   event: {
@@ -29,6 +30,69 @@ const bookingDetailInclude = {
     },
   },
 };
+
+async function computeRefundPreview(
+  tx: Prisma.TransactionClient,
+  customerId: string,
+  bookingId: string,
+  seatIds: string[],
+  now: Date,
+) {
+  const uniqueSeatIds = [...new Set(seatIds)];
+  if (uniqueSeatIds.length !== seatIds.length) {
+    throw new HttpError(400, "Duplicate seatIds in refund request");
+  }
+
+  const booking = await tx.booking.findFirst({
+    where: { id: bookingId, customerId },
+    include: { event: true, seats: true },
+  });
+
+  if (!booking) throw new HttpError(404, "Booking not found");
+  if (booking.status !== "PAID") {
+    throw new HttpError(409, "Only paid bookings can be refunded");
+  }
+
+  const seatMap = new Map(booking.seats.map((s) => [s.seatId, s]));
+  for (const seatId of uniqueSeatIds) {
+    const bs = seatMap.get(seatId);
+    if (!bs) {
+      throw new HttpError(422, "Seat does not belong to this booking");
+    }
+    if (bs.cancelled) {
+      throw new HttpError(409, "Seat cannot be refunded twice");
+    }
+  }
+
+  const tiers = await tx.refundTier.findMany({
+    where: { eventId: booking.eventId },
+    orderBy: { hours: "desc" },
+  });
+
+  const seats = uniqueSeatIds.map((seatId) => {
+    const bs = seatMap.get(seatId)!;
+    const netPoisha = bs.netPoisha ?? 0;
+    return {
+      seatId,
+      netPoisha,
+      refundPoisha: refundPerSeat(
+        netPoisha,
+        booking.event.startsAt,
+        now,
+        tiers.map((t) => ({ hours: t.hours, percent: t.percent })),
+      ),
+    };
+  });
+
+  return {
+    eventId: booking.eventId,
+    bookingId,
+    seatIds: seats.map((s) => s.seatId),
+    refundPoisha: seats.reduce((sum, s) => sum + s.refundPoisha, 0),
+    seats,
+    totalSeatsInBooking: booking.seats.length,
+  };
+}
 
 function generateTicketCode(): string {
   return `TKT-${randomBytes(4).toString("hex").toUpperCase()}`;
@@ -223,6 +287,95 @@ const BookingService = {
       throw new HttpError(404, "Booking not found");
     }
     return booking;
+  },
+
+  refundPreview: async (
+    customerId: string,
+    bookingId: string,
+    seatIds: string[],
+  ) => {
+    const now = new Date();
+    const preview = await prisma.$transaction((tx) =>
+      computeRefundPreview(tx, customerId, bookingId, seatIds, now),
+    );
+    return {
+      bookingId: preview.bookingId,
+      seatIds: preview.seatIds,
+      refundPoisha: preview.refundPoisha,
+      seats: preview.seats,
+    };
+  },
+
+  refundConfirm: async (
+    customerId: string,
+    bookingId: string,
+    seatIds: string[],
+  ) => {
+    const now = new Date();
+
+    const result = await prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw(
+          Prisma.sql`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`,
+        );
+
+        const preview = await computeRefundPreview(
+          tx,
+          customerId,
+          bookingId,
+          seatIds,
+          now,
+        );
+
+        for (const seat of preview.seats) {
+          const updatedSeat = await tx.bookingSeat.updateMany({
+            where: { bookingId, seatId: seat.seatId, cancelled: false },
+            data: {
+              cancelled: true,
+              taken: false,
+              refundedPoisha: seat.refundPoisha,
+            },
+          });
+          if (updatedSeat.count !== 1) {
+            throw new HttpError(409, "Seat cannot be refunded twice");
+          }
+        }
+
+        const remainingActive = await tx.bookingSeat.count({
+          where: { bookingId, cancelled: false },
+        });
+        const nextStatus = remainingActive === 0 ? "REFUNDED" : "PAID";
+
+        await tx.booking.update({
+          where: { id: bookingId },
+          data: { status: nextStatus, updatedAt: now },
+        });
+
+        return {
+          eventId: preview.eventId,
+          bookingId: preview.bookingId,
+          seatIds: preview.seatIds,
+          refundPoisha: preview.refundPoisha,
+          seats: preview.seats,
+          status: nextStatus,
+        };
+      },
+      { isolationLevel: "Serializable", maxWait: 5000, timeout: 10000 },
+    );
+
+    await publishSeatChange(result.eventId, {
+      type: "refunded",
+      bookingId: result.bookingId,
+      seatIds: result.seatIds,
+    });
+
+    return {
+      bookingId: result.bookingId,
+      seatIds: result.seatIds,
+      refundPoisha: result.refundPoisha,
+      seats: result.seats,
+      status: result.status,
+    };
   },
 };
 

@@ -323,36 +323,40 @@ async function createHoldAttempt(
           where: { id: { in: uniqueIds }, eventId },
           select: { id: true, rowId: true, number: true },
         });
-        if (seats.length !== uniqueIds.length) {
-          const foundSet = new Set(seats.map((s) => s.id));
-          const invalid = uniqueIds.filter((id) => !foundSet.has(id));
-          throw new HttpError(422, "All seats must belong to the event", [
-            {
-              rule: "sameEvent",
-              seats: invalid,
-              message: "All selected seats must belong to this event.",
-            },
-          ]);
+        const validSeatIds = seats.map((s) => s.id);
+
+        // 409 check on seats that belong to this event
+        if (validSeatIds.length > 0) {
+          const active = await tx.bookingSeat.findMany({
+            where: { seatId: { in: validSeatIds }, taken: true },
+            select: { seatId: true },
+          });
+          if (active.length > 0) {
+            const taken = [...new Set(active.map((s) => s.seatId))].sort();
+            throw new HttpError(
+              409,
+              "Seats already taken",
+              taken.map((seatId) => ({
+                rule: "taken",
+                seats: [seatId],
+                message: `${seatId} is already taken.`,
+              })),
+            );
+          }
         }
 
-        const active = await tx.bookingSeat.findMany({
-          where: { seatId: { in: uniqueIds }, taken: true },
-          select: { seatId: true },
-        });
-        if (active.length > 0) {
-          const taken = [...new Set(active.map((s) => s.seatId))].sort();
-          throw new HttpError(
-            409,
-            "Seats already taken",
-            taken.map((seatId) => ({
-              rule: "taken",
-              seats: [seatId],
-              message: `${seatId} is already taken.`,
-            })),
-          );
-        }
-
+        // Collect all 422 rule violations together
         const violations: HoldViolation[] = [];
+
+        if (seats.length !== uniqueIds.length) {
+          const foundSet = new Set(validSeatIds);
+          const invalid = uniqueIds.filter((sid) => !foundSet.has(sid));
+          violations.push({
+            rule: "sameEvent",
+            seats: invalid,
+            message: "All selected seats must belong to this event.",
+          });
+        }
 
         if (uniqueIds.length !== seatIds.length) {
           violations.push({
@@ -382,7 +386,7 @@ async function createHoldAttempt(
           select: { seatId: true },
         });
         const takenSet = new Set(takenRows.map((s) => s.seatId));
-        const selectionSet = new Set(uniqueIds);
+        const selectionSet = new Set(validSeatIds);
 
         const seatsByRow = new Map<string, SeatGeometry[]>();
         for (const s of allSeats) {
