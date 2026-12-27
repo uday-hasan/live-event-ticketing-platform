@@ -10,6 +10,8 @@ model User {
   passwordHash String
   role         Role
   createdAt    DateTime @default(now())
-    organizedEvents Event[]
+  organizedEvents Event[]
+  bookings        Booking[]
+
 
 }

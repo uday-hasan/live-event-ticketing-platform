@@ -1,3 +1,5 @@
+import type { RuleViolation } from "../types/event";
+
 export function formatPoisha(poisha: number): string {
   const taka = poisha / 100;
   return `৳${taka.toLocaleString("en-BD", {
@@ -38,4 +40,27 @@ export function extractApiError(
     err as { response?: { data?: { error?: string; message?: string } } }
   )?.response?.data;
   return data?.error ?? data?.message ?? fallback;
+}
+
+export function extractApiViolations(err: unknown): RuleViolation[] {
+  const details = (err as { response?: { data?: { details?: unknown } } })
+    ?.response?.data?.details;
+
+  if (Array.isArray(details)) {
+    return details.filter(
+      (item): item is RuleViolation =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        "rule" in item &&
+        "message" in item,
+    );
+  }
+  return [];
+}
+
+export function formatCountdown(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.floor(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }

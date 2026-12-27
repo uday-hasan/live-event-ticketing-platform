@@ -8,6 +8,8 @@ model Event {
   organizer    User      @relation(fields: [organizerId], references: [id])
   sections     Section[]
   createdAt    DateTime  @default(now())
+  bookings     Booking[]
+
 
   @@index([organizerId, startsAt])
 }
@@ -38,6 +40,7 @@ model Seat {
   rowId    String
   number   Int
   row      Row     @relation(fields: [rowId], references: [id])
+  bookingSeats BookingSeat[]
   @@unique([rowId, number])
   @@index([eventId])
 }

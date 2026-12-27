@@ -67,3 +67,32 @@ export interface EventFormPayload {
   maxSeats: number;
   sections: SectionInput[];
 }
+
+export interface SeatAvailability {
+  id: string;
+  section: string;
+  pricePoisha: number;
+  row: string;
+  number: number;
+  taken: boolean;
+}
+
+export interface EventSeatsResponse {
+  event: EventDetail;
+  seats: SeatAvailability[];
+  serverTime: string;
+}
+
+export interface HoldResponse {
+  holdId: string;
+  eventId: string;
+  seatIds: string[];
+  expiresAt: string;
+  serverTime: string;
+}
+
+export interface RuleViolation {
+  rule: string;
+  seats: string[];
+  message: string;
+}

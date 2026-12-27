@@ -13,5 +13,11 @@ eventRoutes.get(
 );
 eventRoutes.patch("/:id", auth("ORGANIZER"), EventController.updateEvent);
 eventRoutes.put("/:id", auth("ORGANIZER"), EventController.updateEvent);
+eventRoutes.get(
+  "/:id/seats",
+  auth("CUSTOMER", "ORGANIZER"),
+  EventController.getEventSeats,
+);
+eventRoutes.get("/:id/stream", EventController.streamEventSeats);
 
 export default eventRoutes;

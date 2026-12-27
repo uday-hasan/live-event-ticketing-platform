@@ -3,6 +3,11 @@ import { prisma } from "../../lib/prisma.js";
 import { HttpError } from "../../middleware/error.js";
 import type { EventInput, UpdateEventInput } from "./event.schema.js";
 import type { AuthUser } from "../../middleware/auth.js";
+import HoldService from "../hold/hold.service.js";
+import { createRealtimeRedis, publishSeatChange } from "../../lib/realtime.js";
+import type { Request, Response } from "express";
+import { env } from "../../config/env.js";
+import jwt from "jsonwebtoken";
 
 const eventDetailInclude = {
   sections: {
@@ -189,6 +194,120 @@ const EventService = {
     }
 
     return event;
+  },
+
+  getEventSeats: async (eventId: string, user?: AuthUser) => {
+    const event = await prisma.event.findUnique({
+      where: { id: eventId },
+      include: eventDetailInclude,
+    });
+
+    if (!event) {
+      throw new HttpError(404, "Event not found");
+    }
+    if (user?.role === "ORGANIZER" && event.organizerId !== user.id) {
+      throw new HttpError(404, "Event not found");
+    }
+
+    const now = new Date();
+    const expiredByEvent = await prisma.$transaction((tx) =>
+      HoldService.expireStaleHolds(tx, now, eventId),
+    );
+    await HoldService.publishExpiredMap(expiredByEvent);
+
+    const takenRows = await prisma.bookingSeat.findMany({
+      where: { taken: true, booking: { eventId } },
+      select: { seatId: true },
+    });
+    const takenSet = new Set(takenRows.map((s) => s.seatId));
+
+    return {
+      event,
+      seats: event.sections.flatMap((section) =>
+        section.rows.flatMap((row) =>
+          row.seats.map((seat) => ({
+            id: seat.id,
+            section: section.name,
+            pricePoisha: section.pricePoisha,
+            row: row.name,
+            number: seat.number,
+            taken: takenSet.has(seat.id),
+          })),
+        ),
+      ),
+      serverTime: now.toISOString(),
+    };
+  },
+
+  verifyStreamAccess: async (eventId: string, rawToken?: string) => {
+    if (!rawToken) {
+      throw new HttpError(401, "Unauthorized");
+    }
+
+    let payload: AuthUser;
+    try {
+      payload = jwt.verify(rawToken, env.JWT_SECRET!) as AuthUser;
+    } catch {
+      throw new HttpError(401, "Invalid token");
+    }
+
+    const event = await prisma.event.findUnique({
+      where: { id: eventId },
+      select: { id: true, organizerId: true },
+    });
+    if (!event) {
+      throw new HttpError(404, "Event not found");
+    }
+    if (payload.role === "ORGANIZER" && event.organizerId !== payload.id) {
+      throw new HttpError(404, "Event not found");
+    }
+  },
+
+  subscribeSeatStream: async (eventId: string, req: Request, res: Response) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    res.write(`event: connected\ndata: ${JSON.stringify({ eventId })}\n\n`);
+
+    const subscriber = createRealtimeRedis();
+    const channel = `event:${eventId}`;
+
+    const onMessage = (ch: string, message: string) => {
+      if (ch !== channel) return;
+      res.write(`event: seatChange\ndata: ${message}\n\n`);
+    };
+
+    const heartbeat = setInterval(() => {
+      res.write(`: heartbeat\n\n`);
+    }, 20_000);
+
+    const cleanup = async () => {
+      clearInterval(heartbeat);
+      subscriber.off("message", onMessage);
+      try {
+        await subscriber.unsubscribe(channel);
+        await subscriber.quit();
+      } catch {
+        subscriber.disconnect();
+      }
+      if (!res.writableEnded) {
+        res.end();
+      }
+    };
+
+    req.on("close", () => {
+      void cleanup();
+    });
+
+    try {
+      subscriber.on("message", onMessage);
+      await subscriber.subscribe(channel);
+    } catch (err) {
+      console.error("SSE subscribe error:", err);
+      await cleanup();
+    }
   },
 };
 

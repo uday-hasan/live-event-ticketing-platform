@@ -1,0 +1,52 @@
+enum BookingStatus {
+  HELD
+  PAID
+  EXPIRED
+  CANCELLED
+  REFUND_REQUIRED
+  AMOUNT_MISMATCH
+  REFUNDED
+}
+
+model Booking {
+  id              String        @id @default(cuid())
+  eventId         String
+  event           Event         @relation(fields: [eventId], references: [id])
+  customerId      String
+  customer        User          @relation(fields: [customerId], references: [id])
+  status          BookingStatus
+  holdExpiresAt   DateTime?
+  holdCreatedAt   DateTime?
+  idempotencyKey  String?
+  couponCode      String?
+  grossPoisha     Int?
+  earlyBirdPoisha Int?
+  discountPoisha  Int?
+  discountName    String?
+  feePoisha       Int?
+  vatPoisha       Int?
+  payablePoisha   Int?
+  mismatchReason  String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  seats           BookingSeat[]
+
+  @@unique([customerId, idempotencyKey])
+  @@index([eventId, status, createdAt])
+  @@index([customerId, createdAt])
+}
+
+model BookingSeat {
+  id             String  @id @default(cuid())
+  bookingId      String
+  booking        Booking @relation(fields: [bookingId], references: [id])
+  seatId         String
+  seat           Seat    @relation(fields: [seatId], references: [id])
+  netPoisha      Int?
+  cancelled      Boolean @default(false)
+  taken          Boolean @default(true)
+  refundedPoisha Int     @default(0)
+
+  @@unique([bookingId, seatId])
+  @@index([seatId, cancelled])
+}

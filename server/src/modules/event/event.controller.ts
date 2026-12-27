@@ -53,6 +53,26 @@ const EventController = {
       data: result,
     });
   }),
+
+  getEventSeats: catchAsync(async (req: Request, res: Response) => {
+    const { id } = req.params;
+    const result = await EventService.getEventSeats(id as string, req.user);
+    sendResponse(res, {
+      statusCode: 200,
+      message: "Event seats retrieved successfully",
+      data: result,
+    });
+  }),
+
+  streamEventSeats: catchAsync(async (req: Request, res: Response) => {
+    const eventId = req.params.id as string;
+    const rawToken =
+      req.header("authorization")?.replace(/^Bearer\s+/i, "") ||
+      (typeof req.query.token === "string" ? req.query.token : undefined);
+
+    await EventService.verifyStreamAccess(eventId, rawToken);
+    await EventService.subscribeSeatStream(eventId, req, res);
+  }),
 };
 
 export default EventController;
