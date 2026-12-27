@@ -6,7 +6,38 @@ model Event {
   maxSeats     Int
   organizerId  String
   organizer    User      @relation(fields: [organizerId], references: [id])
+  sections     Section[]
   createdAt    DateTime  @default(now())
 
   @@index([organizerId, startsAt])
+}
+
+model Section {
+  id       String @id @default(cuid())
+  eventId  String
+  name     String
+  pricePoisha Int
+  event    Event  @relation(fields: [eventId], references: [id])
+  rows     Row[]
+  @@unique([eventId, name])
+}
+
+model Row {
+  id        String @id @default(cuid())
+  sectionId String
+  name      String
+  section   Section @relation(fields: [sectionId], references: [id])
+  seats     Seat[]
+  @@unique([sectionId, name])
+  @@index([sectionId])
+}
+
+model Seat {
+  id       String @id
+  eventId  String
+  rowId    String
+  number   Int
+  row      Row     @relation(fields: [rowId], references: [id])
+  @@unique([rowId, number])
+  @@index([eventId])
 }

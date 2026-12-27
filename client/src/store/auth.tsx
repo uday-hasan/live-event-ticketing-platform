@@ -2,13 +2,15 @@ import React, { createContext, useState } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
+export type UserRole = "CUSTOMER" | "ORGANIZER";
+
 export type AuthState = {
   token: string | null;
   user: {
     id: string;
     name: string;
     email: string;
-    role: "CUSTOMER" | "ORGANIZER";
+    role: UserRole;
   } | null;
   setAuth: (token: string, user: AuthState["user"]) => void;
   clear: () => void;
