@@ -16,6 +16,19 @@ const envSchema = z.object({
   POSTGRES_PASSWORD: z.string().min(1, "POSTGRES_PASSWORD is required"),
   REDIS_URL: z.string().min(1, "REDIS_URL is required"),
   JWT_SECRET: z.string().min(1, "JWT_SECRET is required"),
+  FIXED_CLOCK: z.string().optional(),
+  HOLD_RATE_LIMIT_MAX: z
+    .string()
+    .transform((val) => Number(val))
+    .optional(),
+  HOLD_RATE_LIMIT_WINDOW_MS: z
+    .string()
+    .transform((val) => Number(val))
+    .optional(),
+  FAILED_SIGNIN_RATE_LIMIT_MAX: z
+    .string()
+    .transform((val) => Number(val))
+    .optional(),
 });
 
 const parsedEnv = envSchema.safeParse(process.env);

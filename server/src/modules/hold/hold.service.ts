@@ -5,6 +5,7 @@ import PricingService, {
   type PricedBooking,
 } from "../pricing/pricing.service.js";
 import { Prisma } from "../../generated/prisma/client.js";
+import { serverNow } from "../../lib/clock.js";
 
 type SeatGeometry = { id: string; rowId: string; number: number };
 
@@ -270,7 +271,7 @@ async function createHoldAttempt(
   try {
     await prisma.$transaction(
       async (tx) => {
-        const now = new Date();
+        const now = serverNow();
 
         await tx.$queryRaw(
           Prisma.sql`SELECT "id" FROM "Seat" WHERE "eventId" = ${eventId} ORDER BY "id" FOR UPDATE`,
@@ -501,7 +502,7 @@ async function createHoldAttempt(
 }
 
 async function getHold(userId: string, eventId?: string) {
-  const now = new Date();
+  const now = serverNow();
 
   return prisma.$transaction(async (tx) => {
     const expiredByEvent = await expireStaleHolds(tx, now, eventId);
@@ -544,7 +545,7 @@ async function checkoutHold(
   holdId: string,
   couponCode?: string,
 ) {
-  const now = new Date();
+  const now = serverNow();
 
   return prisma.$transaction(async (tx) => {
     const expiredByEvent = await expireStaleHolds(tx, now);
@@ -589,7 +590,7 @@ async function deleteHold(userId: string, holdId: string) {
   let expiredByEvent = new Map<string, string[]>();
 
   await prisma.$transaction(async (tx) => {
-    const now = new Date();
+    const now = serverNow();
     expiredByEvent = await expireStaleHolds(tx, now);
 
     const booking = await tx.booking.findFirst({

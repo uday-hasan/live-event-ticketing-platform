@@ -8,6 +8,7 @@ import { createRealtimeRedis, publishSeatChange } from "../../lib/realtime.js";
 import type { Request, Response } from "express";
 import { env } from "../../config/env.js";
 import jwt from "jsonwebtoken";
+import { serverNow } from "../../lib/clock.js";
 
 const eventDetailInclude = {
   sections: {
@@ -179,7 +180,7 @@ const EventService = {
         }
 
         if (layoutChanged && sections) {
-          const now = new Date();
+          const now = serverNow();
           await HoldService.expireStaleHolds(tx, now, id);
 
           const blockingBookings = await tx.booking.count({
@@ -294,7 +295,7 @@ const EventService = {
       throw new HttpError(404, "Event not found");
     }
 
-    const now = new Date();
+    const now = serverNow();
     const expiredByEvent = await prisma.$transaction((tx) =>
       HoldService.expireStaleHolds(tx, now, eventId),
     );

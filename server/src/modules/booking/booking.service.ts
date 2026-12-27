@@ -6,6 +6,7 @@ import HoldService from "../hold/hold.service.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import PricingService from "../pricing/pricing.service.js";
 import { refundPerSeat } from "../pricing/refund.js";
+import { serverNow } from "../../lib/clock.js";
 
 const bookingDetailInclude = {
   event: {
@@ -100,7 +101,7 @@ function generateTicketCode(): string {
 
 const BookingService = {
   payHold: async (customerId: string, holdId: string, couponCode?: string) => {
-    const now = new Date();
+    const now = serverNow();
 
     const expiredByEvent = await prisma.$transaction((tx) =>
       HoldService.expireStaleHolds(tx, now),
@@ -292,7 +293,7 @@ const BookingService = {
     bookingId: string,
     seatIds: string[],
   ) => {
-    const now = new Date();
+    const now = serverNow();
     const preview = await prisma.$transaction((tx) =>
       computeRefundPreview(tx, customerId, bookingId, seatIds, now),
     );
@@ -309,7 +310,7 @@ const BookingService = {
     bookingId: string,
     seatIds: string[],
   ) => {
-    const now = new Date();
+    const now = serverNow();
 
     const result = await prisma.$transaction(
       async (tx) => {
