@@ -1,0 +1,12 @@
+model Event {
+  id           String    @id @default(cuid())
+  name         String
+  startsAt     DateTime
+  holdMinutes  Int
+  maxSeats     Int
+  organizerId  String
+  organizer    User      @relation(fields: [organizerId], references: [id])
+  createdAt    DateTime  @default(now())
+
+  @@index([organizerId, startsAt])
+}

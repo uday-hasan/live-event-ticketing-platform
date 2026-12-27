@@ -13,7 +13,7 @@ declare global {
   }
 }
 
-const auth = (requiredRole?: AuthUser["role"]) => {
+const auth = (...requiredRole: AuthUser["role"][]) => {
   return (req: Request, _res: Response, next: NextFunction) => {
     const header = req.header("authorization");
     if (!header?.startsWith("Bearer "))
@@ -21,7 +21,7 @@ const auth = (requiredRole?: AuthUser["role"]) => {
     try {
       const payload = jwt.verify(header.slice(7), env.JWT_SECRET) as AuthUser;
       req.user = payload;
-      if (requiredRole && payload.role !== requiredRole)
+      if (requiredRole && !requiredRole.includes(payload.role))
         throw new HttpError(403, "Forbidden");
       next();
     } catch (error) {
