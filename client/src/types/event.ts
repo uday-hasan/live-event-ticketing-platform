@@ -83,16 +83,97 @@ export interface EventSeatsResponse {
   serverTime: string;
 }
 
+export interface RuleViolation {
+  rule: string;
+  seats: string[];
+  message: string;
+}
+
+export interface BookingTicket {
+  id: string;
+  bookingSeatId: string;
+  code: string;
+  createdAt: string;
+}
+
+export interface BookingSeatRecord {
+  id: string;
+  bookingId: string;
+  seatId: string;
+  netPoisha: number | null;
+  cancelled: boolean;
+  taken: boolean;
+  refundedPoisha: number;
+  ticket: BookingTicket | null;
+  seat: {
+    id: string;
+    number: number;
+    row: {
+      id: string;
+      name: string;
+      section: {
+        id: string;
+        name: string;
+        pricePoisha: number;
+      };
+    };
+  };
+}
+
+export interface BookingRecord {
+  id: string;
+  eventId: string;
+  customerId: string;
+  status:
+    | "HELD"
+    | "PAID"
+    | "EXPIRED"
+    | "CANCELLED"
+    | "REFUND_REQUIRED"
+    | "AMOUNT_MISMATCH"
+    | "REFUNDED";
+  couponCode: string | null;
+  grossPoisha: number | null;
+  earlyBirdPoisha: number | null;
+  discountPoisha: number | null;
+  discountName: string | null;
+  feePoisha: number | null;
+  vatPoisha: number | null;
+  payablePoisha: number | null;
+  createdAt: string;
+  event: {
+    id: string;
+    name: string;
+    startsAt: string;
+  };
+  seats: BookingSeatRecord[];
+}
+
+export interface HoldPricing {
+  grossPoisha: number;
+  earlyBirdPoisha: number;
+  subtotalPoisha: number;
+  discountPoisha: number;
+  discountName: string;
+  feePoisha: number;
+  vatPoisha: number;
+  payablePoisha: number;
+  netPoishaBySeat: Record<string, number>;
+}
+
+export interface CouponFeedback {
+  applied: boolean;
+  code: string | null;
+  reason?: string;
+}
+
 export interface HoldResponse {
   holdId: string;
   eventId: string;
   seatIds: string[];
   expiresAt: string;
   serverTime: string;
-}
-
-export interface RuleViolation {
-  rule: string;
-  seats: string[];
-  message: string;
+  couponCode?: string | null;
+  pricing: HoldPricing;
+  couponFeedback?: CouponFeedback;
 }

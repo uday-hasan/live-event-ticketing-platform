@@ -55,6 +55,14 @@ export function Navbar() {
               My bookings
             </NavLink>
           )}
+          {token && user?.role === "CUSTOMER" && (
+            <Link
+              to="/bookings"
+              className="rounded-xl px-3 py-2 text-sm font-medium text-slate-300 transition hover:bg-white/5 hover:text-white"
+            >
+              My Bookings
+            </Link>
+          )}
           {token && user?.role === "ORGANIZER" && (
             <NavLink to="/organizer" className={navStyle}>
               Organizer

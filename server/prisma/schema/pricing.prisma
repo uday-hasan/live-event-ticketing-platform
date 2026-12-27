@@ -1,0 +1,42 @@
+model Promotion {
+  id          String  @id @default(cuid())
+  eventId     String
+  name        String
+  percent     Int
+  cutoffAt    DateTime
+  sectionNames String[]
+  @@index([eventId])
+}
+
+model Coupon {
+  id          String  @id @default(cuid())
+  eventId     String
+  code        String
+  percent     Int
+  capPoisha   Int
+  thresholdPoisha Int
+  cutoffAt    DateTime
+  @@unique([eventId, code])
+}
+
+model FeeRule {
+  id             String @id @default(cuid())
+  eventId        String @unique
+  percent        Int
+  minPoisha      Int
+  maxPoisha      Int
+}
+
+model VatRule {
+  id       String @id @default(cuid())
+  eventId  String @unique
+  percent  Int
+}
+
+model RefundTier {
+  id          String @id @default(cuid())
+  eventId     String
+  hours       Int
+  percent     Int
+  @@index([eventId, hours])
+}

@@ -13,5 +13,9 @@ holdRoutes.post(
 );
 holdRoutes.get("/current", auth("CUSTOMER"), HoldController.getHold);
 holdRoutes.delete("/:holdId", auth("CUSTOMER"), HoldController.deleteHold);
-
+holdRoutes.post(
+  "/:holdId/checkout",
+  auth("CUSTOMER"),
+  HoldController.checkoutHold,
+);
 export default holdRoutes;

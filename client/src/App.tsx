@@ -5,6 +5,7 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { EventsPage } from "./pages/EventsPage";
 import { EventFormPage } from "./pages/EventFormPage";
 import { EventDetailPage } from "./pages/EventDetailsPage";
+import { BookingsPage } from "./pages/BookingPage";
 
 function App() {
   return (
@@ -50,6 +51,14 @@ function App() {
           element={
             <ProtectedRoute allowedRoles={["ORGANIZER"]}>
               <EventFormPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/bookings"
+          element={
+            <ProtectedRoute allowedRoles={["CUSTOMER"]}>
+              <BookingsPage />
             </ProtectedRoute>
           }
         />

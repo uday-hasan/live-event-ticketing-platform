@@ -25,6 +25,53 @@ const eventDetailInclude = {
   },
 };
 
+function isSameSeatingLayout(
+  existingSections: Array<{
+    name: string;
+    pricePoisha: number;
+    rows: Array<{ name: string; seats: Array<{ id: string }> }>;
+  }>,
+  nextSections: UpdateEventInput["sections"],
+): boolean {
+  if (!nextSections || existingSections.length !== nextSections.length) {
+    return false;
+  }
+
+  const normalize = (
+    secs: Array<{
+      name: string;
+      pricePoisha: number;
+      rows: Array<{ name: string; seatCount: number }>;
+    }>,
+  ) =>
+    [...secs]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((s) => ({
+        name: s.name,
+        pricePoisha: s.pricePoisha,
+        rows: [...s.rows]
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((r) => ({ name: r.name, seatCount: r.seatCount })),
+      }));
+
+  const currentNorm = normalize(
+    existingSections.map((s) => ({
+      name: s.name,
+      pricePoisha: s.pricePoisha,
+      rows: s.rows.map((r) => ({ name: r.name, seatCount: r.seats.length })),
+    })),
+  );
+
+  const nextNorm = normalize(
+    nextSections.map((s) => ({
+      name: s.name,
+      pricePoisha: s.pricePoisha,
+      rows: s.rows.map((r) => ({ name: r.name, seatCount: r.seats })),
+    })),
+  );
+
+  return JSON.stringify(currentNorm) === JSON.stringify(nextNorm);
+}
 async function createSeatingTree(
   tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
   eventId: string,
@@ -93,7 +140,10 @@ const EventService = {
     organizerId: string,
     input: UpdateEventInput,
   ) => {
-    const existing = await prisma.event.findUnique({ where: { id } });
+    const existing = await prisma.event.findUnique({
+      where: { id },
+      include: eventDetailInclude,
+    });
     if (!existing) {
       throw new HttpError(404, "Event not found");
     }
@@ -102,6 +152,9 @@ const EventService = {
     }
 
     const { sections, ...eventUpdates } = input;
+    const layoutChanged =
+      sections !== undefined &&
+      !isSameSeatingLayout(existing.sections, sections);
 
     try {
       return await prisma.$transaction(async (tx) => {
@@ -125,8 +178,39 @@ const EventService = {
           });
         }
 
-        if (sections !== undefined) {
-          await tx.seat.deleteMany({ where: { eventId: id } });
+        if (layoutChanged && sections) {
+          const now = new Date();
+          await HoldService.expireStaleHolds(tx, now, id);
+
+          const blockingBookings = await tx.booking.count({
+            where: {
+              eventId: id,
+              status: { notIn: ["EXPIRED", "CANCELLED"] },
+            },
+          });
+
+          if (blockingBookings > 0) {
+            throw new HttpError(
+              409,
+              "Cannot replace seating layout because active holds or bookings exist for this event",
+            );
+          }
+
+          // Remove stale BookingSeat rows from EXPIRED/CANCELLED holds before deleting seats
+          await tx.bookingSeat.deleteMany({
+            where: {
+              seat: {
+                OR: [{ eventId: id }, { row: { section: { eventId: id } } }],
+              },
+              booking: { status: { in: ["EXPIRED", "CANCELLED"] } },
+            },
+          });
+
+          await tx.seat.deleteMany({
+            where: {
+              OR: [{ eventId: id }, { row: { section: { eventId: id } } }],
+            },
+          });
           await tx.row.deleteMany({ where: { section: { eventId: id } } });
           await tx.section.deleteMany({ where: { eventId: id } });
           await createSeatingTree(tx, id, sections);
@@ -138,8 +222,10 @@ const EventService = {
         });
       });
     } catch (err: unknown) {
+      if (err instanceof HttpError) throw err;
       const code = (err as { code?: string }).code;
       if (code === "P2003") {
+        console.error("Update event FK error:", err);
         throw new HttpError(
           409,
           "Cannot replace seating layout because tickets or holds exist for this event",

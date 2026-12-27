@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import { catchAsync } from "../../lib/catchAsync.js";
 import { sendResponse } from "../../lib/sendResponse.js";
 import { HttpError } from "../../middleware/error.js";
-import { holdSchema } from "./hold.schema.js";
+import { checkoutHoldSchema, holdSchema } from "./hold.schema.js";
 import HoldService from "./hold.service.js";
 
 const HoldController = {
@@ -46,6 +46,20 @@ const HoldController = {
     sendResponse(res, {
       statusCode: 200,
       message: "Hold released successfully",
+      data: result,
+    });
+  }),
+  checkoutHold: catchAsync(async (req: Request, res: Response) => {
+    const { couponCode } = checkoutHoldSchema.parse(req.body ?? {});
+    const result = await HoldService.checkoutHold(
+      req.user!.id,
+      req.params.holdId as string,
+      couponCode,
+    );
+
+    sendResponse(res, {
+      statusCode: 200,
+      message: "Hold price updated",
       data: result,
     });
   }),

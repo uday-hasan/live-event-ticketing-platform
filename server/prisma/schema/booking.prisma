@@ -46,7 +46,16 @@ model BookingSeat {
   cancelled      Boolean @default(false)
   taken          Boolean @default(true)
   refundedPoisha Int     @default(0)
+  ticket         Ticket?
 
   @@unique([bookingId, seatId])
   @@index([seatId, cancelled])
+}
+
+model Ticket {
+  id            String      @id @default(cuid())
+  bookingSeatId String      @unique
+  bookingSeat   BookingSeat @relation(fields: [bookingSeatId], references: [id])
+  code          String      @unique
+  createdAt     DateTime    @default(now())
 }

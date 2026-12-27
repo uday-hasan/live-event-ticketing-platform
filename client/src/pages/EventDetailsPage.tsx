@@ -2,13 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/api";
 import useAuthStore from "../store/auth";
+import { formatDateTime, formatPoisha } from "../utils/format";
 import type {
+  BookingRecord,
+  CouponFeedback,
   EventDetail,
   EventSeatsResponse,
   HoldResponse,
   RuleViolation,
 } from "../types/event";
-import { formatDateTime, formatPoisha } from "../utils/format";
 
 function formatCountdown(remainingMs: number): string {
   const totalSec = Math.max(0, Math.floor(remainingMs / 1000));
@@ -29,12 +31,21 @@ export function EventDetailPage() {
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [remainingMs, setRemainingMs] = useState(0);
 
+  const [couponInput, setCouponInput] = useState("");
+  const [couponFeedback, setCouponFeedback] = useState<CouponFeedback | null>(
+    null,
+  );
+  const [applyingCoupon, setApplyingCoupon] = useState(false);
+
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submittingHold, setSubmittingHold] = useState(false);
   const [releasingHold, setReleasingHold] = useState(false);
+  const [paying, setPaying] = useState(false);
   const [error, setError] = useState("");
   const [violations, setViolations] = useState<RuleViolation[]>([]);
+  const [confirmedBooking, setConfirmedBooking] =
+    useState<BookingRecord | null>(null);
 
   const idempotencyKeyRef = useRef<string | null>(null);
 
@@ -62,6 +73,7 @@ export function EventDetailPage() {
       const hold = (response.data.data ?? response.data) as HoldResponse;
       setClockOffsetMs(new Date(hold.serverTime).getTime() - Date.now());
       setActiveHold(hold);
+      setCouponInput(hold.couponCode ?? "");
     } catch (err: unknown) {
       const status = (err as { response?: { status?: number } }).response
         ?.status;
@@ -139,6 +151,7 @@ export function EventDetailPage() {
       if (left <= 0) {
         setRemainingMs(0);
         setActiveHold(null);
+        setCouponFeedback(null);
         loadSeats().catch(() => {});
         return;
       }
@@ -188,6 +201,7 @@ export function EventDetailPage() {
     if (!isCustomer || activeHold || takenSeatIds.has(seatId)) return;
     setError("");
     setViolations([]);
+    setConfirmedBooking(null);
     setSelectedSeatIds((prev) =>
       prev.includes(seatId)
         ? prev.filter((sid) => sid !== seatId)
@@ -199,6 +213,7 @@ export function EventDetailPage() {
     if (!id || selectedSeatIds.length === 0) return;
     setError("");
     setViolations([]);
+    setCouponFeedback(null);
     setSubmittingHold(true);
 
     if (!idempotencyKeyRef.current) {
@@ -214,6 +229,7 @@ export function EventDetailPage() {
       const hold = (response.data.data ?? response.data) as HoldResponse;
       setClockOffsetMs(new Date(hold.serverTime).getTime() - Date.now());
       setActiveHold(hold);
+      setCouponInput(hold.couponCode ?? "");
       setSelectedSeatIds([]);
       idempotencyKeyRef.current = null;
       await loadSeats();
@@ -242,6 +258,31 @@ export function EventDetailPage() {
     }
   }
 
+  async function handleApplyCoupon(nextCode: string) {
+    if (!activeHold) return;
+    setApplyingCoupon(true);
+    setError("");
+    setCouponFeedback(null);
+    try {
+      const response = await api.post(`/holds/${activeHold.holdId}/checkout`, {
+        couponCode: nextCode.trim() || undefined,
+      });
+      const hold = (response.data.data ?? response.data) as HoldResponse;
+      setActiveHold(hold);
+      setCouponInput(hold.couponCode ?? nextCode.trim().toUpperCase());
+      setCouponFeedback(hold.couponFeedback ?? null);
+    } catch (err: unknown) {
+      const data = (
+        err as { response?: { data?: { error?: string; message?: string } } }
+      ).response?.data;
+      setError(
+        data?.error ?? data?.message ?? "Could not apply coupon. Try again.",
+      );
+    } finally {
+      setApplyingCoupon(false);
+    }
+  }
+
   async function handleReleaseHold() {
     if (!activeHold) return;
     setReleasingHold(true);
@@ -249,6 +290,8 @@ export function EventDetailPage() {
     try {
       await api.delete(`/holds/${activeHold.holdId}`);
       setActiveHold(null);
+      setCouponInput("");
+      setCouponFeedback(null);
       await loadSeats();
     } catch (err: unknown) {
       const data = (
@@ -261,6 +304,36 @@ export function EventDetailPage() {
       );
     } finally {
       setReleasingHold(false);
+    }
+  }
+
+  async function handlePayHold() {
+    if (!activeHold) return;
+    setPaying(true);
+    setError("");
+    try {
+      const response = await api.post("/bookings", {
+        holdId: activeHold.holdId,
+        ...(activeHold.couponCode ? { couponCode: activeHold.couponCode } : {}),
+      });
+      const booking = (response.data.data ?? response.data) as BookingRecord;
+      setActiveHold(null);
+      setCouponInput("");
+      setCouponFeedback(null);
+      setConfirmedBooking(booking);
+      await loadSeats();
+    } catch (err: unknown) {
+      const data = (
+        err as { response?: { data?: { error?: string; message?: string } } }
+      ).response?.data;
+      setError(
+        data?.error ??
+          data?.message ??
+          "Could not reach the server. Try again.",
+      );
+      await Promise.all([loadSeats(), loadCurrentHold()]).catch(() => {});
+    } finally {
+      setPaying(false);
     }
   }
 
@@ -301,6 +374,8 @@ export function EventDetailPage() {
     (sum, seatId) => sum + (seatLookup.get(seatId)?.pricePoisha ?? 0),
     0,
   );
+
+  const pricing = activeHold?.pricing;
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
@@ -369,9 +444,9 @@ export function EventDetailPage() {
         </div>
       </section>
 
-      {isCustomer && activeHold && (
+      {isCustomer && activeHold && pricing && (
         <section className="mt-6 rounded-3xl border border-emerald-400/30 bg-emerald-500/10 p-6">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div className="flex flex-col justify-between gap-4 border-b border-emerald-400/20 pb-5 sm:flex-row sm:items-center">
             <div>
               <p className="text-xs font-semibold tracking-[0.2em] text-emerald-300 uppercase">
                 Seats Held · Timer Active
@@ -382,21 +457,134 @@ export function EventDetailPage() {
                   {formatCountdown(remainingMs)}
                 </span>
               </h2>
-              <p className="mt-1 text-xs text-slate-300">
-                {activeHold.seatIds
-                  .map((sid) => seatLookup.get(sid)?.label ?? sid)
-                  .join(" • ")}
-              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {activeHold.seatIds.map((sid) => (
+                  <span
+                    key={sid}
+                    className="rounded-lg border border-white/10 bg-slate-950/90 px-2.5 py-1 text-xs text-slate-200"
+                  >
+                    {seatLookup.get(sid)?.label ?? sid} · Net{" "}
+                    {formatPoisha(pricing.netPoishaBySeat[sid] ?? 0)}
+                  </span>
+                ))}
+              </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleReleaseHold}
-              disabled={releasingHold}
-              className="cursor-pointer rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-2.5 text-sm font-semibold text-red-200 transition hover:bg-red-500/20 disabled:cursor-wait"
-            >
-              {releasingHold ? "Releasing…" : "Release Hold"}
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleReleaseHold}
+                disabled={releasingHold || paying}
+                className="cursor-pointer rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-2.5 text-sm font-semibold text-red-200 transition hover:bg-red-500/20 disabled:cursor-wait"
+              >
+                {releasingHold ? "Releasing…" : "Release Hold"}
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePayHold}
+                disabled={paying || releasingHold}
+                className="cursor-pointer rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-wait disabled:bg-slate-700"
+              >
+                {paying
+                  ? "Paying…"
+                  : `Pay ${formatPoisha(pricing.payablePoisha)}`}
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-5 grid gap-6 lg:grid-cols-2">
+            {/* Coupon Box */}
+            <div className="rounded-2xl border border-white/10 bg-slate-950/80 p-4">
+              <label
+                htmlFor="coupon-code"
+                className="block text-xs font-semibold tracking-wider text-slate-300 uppercase"
+              >
+                Promo / Coupon Code
+              </label>
+              <div className="mt-2 flex gap-2">
+                <input
+                  id="coupon-code"
+                  type="text"
+                  placeholder="e.g. STAGE15"
+                  value={couponInput}
+                  onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                  className="flex-1 rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-2 text-sm text-white placeholder:text-slate-400 focus:border-violet-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={applyingCoupon || !couponInput.trim()}
+                  onClick={() => handleApplyCoupon(couponInput)}
+                  className="cursor-pointer rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+                >
+                  {applyingCoupon ? "Applying…" : "Apply"}
+                </button>
+                {activeHold.couponCode && (
+                  <button
+                    type="button"
+                    disabled={applyingCoupon}
+                    onClick={() => {
+                      setCouponInput("");
+                      handleApplyCoupon("");
+                    }}
+                    className="cursor-pointer rounded-xl border border-slate-600 px-3 py-2 text-xs font-medium text-slate-300 hover:text-white"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+
+              {couponFeedback && (
+                <p
+                  className={`mt-2 text-xs ${
+                    couponFeedback.applied
+                      ? "text-emerald-300"
+                      : "text-amber-300"
+                  }`}
+                >
+                  {couponFeedback.reason}
+                </p>
+              )}
+            </div>
+
+            {/* Price Breakdown */}
+            <dl className="space-y-2 rounded-2xl border border-white/10 bg-slate-950/80 p-4 text-sm">
+              <div className="flex justify-between text-slate-300">
+                <dt>Gross</dt>
+                <dd>{formatPoisha(pricing.grossPoisha)}</dd>
+              </div>
+              <div className="flex justify-between text-emerald-300">
+                <dt>Early Bird (P1 · 12% GOLD/SILVER)</dt>
+                <dd>-{formatPoisha(pricing.earlyBirdPoisha)}</dd>
+              </div>
+              <div className="flex justify-between border-t border-white/10 pt-2 text-slate-200">
+                <dt>Subtotal</dt>
+                <dd>{formatPoisha(pricing.subtotalPoisha)}</dd>
+              </div>
+              <div className="flex justify-between text-emerald-300">
+                <dt>
+                  Booking Discount
+                  {pricing.discountName
+                    ? ` (${pricing.discountName === "P2" ? "P2 · Group 8%" : "P3 · STAGE15"})`
+                    : ""}
+                </dt>
+                <dd>-{formatPoisha(pricing.discountPoisha)}</dd>
+              </div>
+              <div className="flex justify-between text-slate-300">
+                <dt>Service Fee (2.5%, min ৳40, max ৳150)</dt>
+                <dd>{formatPoisha(pricing.feePoisha)}</dd>
+              </div>
+              <div className="flex justify-between text-slate-300">
+                <dt>VAT (5%)</dt>
+                <dd>{formatPoisha(pricing.vatPoisha)}</dd>
+              </div>
+              <div className="flex justify-between border-t border-white/10 pt-2 text-base font-bold text-white">
+                <dt>Total Payable (rounded to BDT)</dt>
+                <dd className="text-violet-300">
+                  {formatPoisha(pricing.payablePoisha)}
+                </dd>
+              </div>
+            </dl>
           </div>
         </section>
       )}
@@ -408,7 +596,7 @@ export function EventDetailPage() {
               <p className="text-sm font-semibold text-white">
                 {selectedSeatIds.length === 0
                   ? `Select up to ${event.maxSeats} seats below to hold them for ${event.holdMinutes} minutes.`
-                  : `${selectedSeatIds.length} seat(s) selected · Gross ${formatPoisha(selectedGrossPoisha)}`}
+                  : `${selectedSeatIds.length} seat(s) selected · Gross ${formatPoisha(selectedGrossPoisha)} (discounts, fee & VAT calculated on hold)`}
               </p>
               {selectedSeatIds.length > 0 && (
                 <p className="mt-1 text-xs text-slate-400">
@@ -446,6 +634,41 @@ export function EventDetailPage() {
         </section>
       )}
 
+      {isCustomer && confirmedBooking && !activeHold && (
+        <section className="mt-6 rounded-3xl border border-violet-400/40 bg-violet-500/10 p-6">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div>
+              <p className="text-xs font-semibold tracking-[0.2em] text-violet-300 uppercase">
+                Booking Confirmed · {confirmedBooking.status}
+              </p>
+              <h2 className="mt-1 text-xl font-bold text-white">
+                Paid {formatPoisha(confirmedBooking.payablePoisha ?? 0)} for{" "}
+                {confirmedBooking.seats.length} seat(s)
+              </h2>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {confirmedBooking.seats.map((bs) => (
+                  <span
+                    key={bs.id}
+                    className="rounded-lg border border-white/10 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
+                  >
+                    {bs.seat.row.section.name} · Row {bs.seat.row.name} · Seat{" "}
+                    {bs.seat.number}
+                    {bs.ticket ? ` (${bs.ticket.code})` : ""}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <Link
+              to="/bookings"
+              className="inline-flex items-center justify-center rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-700"
+            >
+              View My Bookings
+            </Link>
+          </div>
+        </section>
+      )}
+
       {(error || violations.length > 0) && (
         <div
           role="alert"
@@ -455,14 +678,13 @@ export function EventDetailPage() {
           {violations.length > 0 && (
             <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-red-100">
               {violations.map((v, idx) => {
-                const readableSeats = v.seats.map((sid) => {
-                  console.log(sid);
-                  return seatLookup.get(sid)?.label ?? sid;
-                });
+                const readableSeats = v.seats.map(
+                  (sid) => seatLookup.get(sid)?.label ?? sid,
+                );
                 return (
                   <li key={`${v.rule}-${idx}`}>
                     <span className="font-semibold uppercase">[{v.rule}]</span>{" "}
-                    {readableSeats.join(", ")}
+                    {readableSeats.join(", ")} — {v.message}
                   </li>
                 );
               })}
