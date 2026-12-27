@@ -29,7 +29,6 @@ function Field({ label, id, children, ...props }: FieldProps) {
 
 export function SignInPage() {
   const [params, setParams] = useSearchParams();
-  // The mode comes from the URL, so the header's "Register" link always works.
   const isRegister = params.get("mode") === "register";
 
   const [name, setName] = useState("");
@@ -64,7 +63,6 @@ export function SignInPage() {
       );
       setAuth(response.data.token, response.data.user);
 
-      // Only go back to a page inside this app, never to another website.
       const returnTo = params.get("returnTo");
       const isLocal = returnTo?.startsWith("/") && !returnTo.startsWith("//");
       navigate(isLocal ? returnTo! : "/events", { replace: true });

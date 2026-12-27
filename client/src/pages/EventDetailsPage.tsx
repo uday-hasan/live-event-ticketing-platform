@@ -1,16 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/api";
 import useAuthStore from "../store/auth";
 import { formatDateTime, formatPoisha } from "../utils/format";
 import type {
-  BookingRecord,
-  CouponFeedback,
   EventDetail,
   EventSeatsResponse,
   HoldResponse,
   RuleViolation,
 } from "../types/event";
+
+function buildEventWsUrl(eventId: string, token: string): string {
+  const baseUrl =
+    api.defaults.baseURL ?? import.meta.env.VITE_API_URL ?? "/api";
+  const query = `eventId=${encodeURIComponent(eventId)}&token=${encodeURIComponent(token)}`;
+  if (baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
+    const parsed = new URL(baseUrl);
+    const wsProto = parsed.protocol === "https:" ? "wss:" : "ws:";
+    return `${wsProto}//${parsed.host}/ws?${query}`;
+  }
+  const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${wsProto}//${window.location.host}/ws?${query}`;
+}
 
 function formatCountdown(remainingMs: number): string {
   const totalSec = Math.max(0, Math.floor(remainingMs / 1000));
@@ -21,151 +32,34 @@ function formatCountdown(remainingMs: number): string {
 
 export function EventDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { user, token } = useAuthStore();
   const isCustomer = user?.role === "CUSTOMER";
+  const isOrganizer = user?.role === "ORGANIZER";
 
   const [event, setEvent] = useState<EventDetail | null>(null);
   const [takenSeatIds, setTakenSeatIds] = useState<Set<string>>(new Set());
   const [selectedSeatIds, setSelectedSeatIds] = useState<string[]>([]);
+  const [stolenMessages, setStolenMessages] = useState<string[]>([]);
   const [activeHold, setActiveHold] = useState<HoldResponse | null>(null);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [remainingMs, setRemainingMs] = useState(0);
+  const [holdExpiredBanner, setHoldExpiredBanner] = useState(false);
 
-  const [couponInput, setCouponInput] = useState("");
-  const [couponFeedback, setCouponFeedback] = useState<CouponFeedback | null>(
-    null,
-  );
-  const [applyingCoupon, setApplyingCoupon] = useState(false);
-
-  const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const [wsStatus, setWsStatus] = useState<
+    "connecting" | "live" | "reconnecting"
+  >("connecting");
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [submittingHold, setSubmittingHold] = useState(false);
   const [releasingHold, setReleasingHold] = useState(false);
-  const [paying, setPaying] = useState(false);
   const [error, setError] = useState("");
   const [violations, setViolations] = useState<RuleViolation[]>([]);
-  const [confirmedBooking, setConfirmedBooking] =
-    useState<BookingRecord | null>(null);
 
   const idempotencyKeyRef = useRef<string | null>(null);
-
-  const loadSeats = useCallback(async () => {
-    if (!id) return;
-    const response = await api.get(`/events/${id}/seats`);
-    const payload = (response.data.data ?? response.data) as EventSeatsResponse;
-
-    setEvent(payload.event);
-    setClockOffsetMs(new Date(payload.serverTime).getTime() - Date.now());
-
-    const taken = new Set(
-      payload.seats.filter((s) => s.taken).map((s) => s.id),
-    );
-    setTakenSeatIds(taken);
-    setSelectedSeatIds((prev) => prev.filter((seatId) => !taken.has(seatId)));
-  }, [id]);
-
-  const loadCurrentHold = useCallback(async () => {
-    if (!id || !isCustomer) return;
-    try {
-      const response = await api.get("/holds/current", {
-        params: { eventId: id },
-      });
-      const hold = (response.data.data ?? response.data) as HoldResponse;
-      setClockOffsetMs(new Date(hold.serverTime).getTime() - Date.now());
-      setActiveHold(hold);
-      setCouponInput(hold.couponCode ?? "");
-    } catch (err: unknown) {
-      const status = (err as { response?: { status?: number } }).response
-        ?.status;
-      if (status === 404) {
-        setActiveHold(null);
-      }
-    }
-  }, [id, isCustomer]);
-
-  useEffect(() => {
-    let active = true;
-    async function init() {
-      setLoading(true);
-      setError("");
-      try {
-        await Promise.all([loadSeats(), loadCurrentHold()]);
-      } catch (err: unknown) {
-        if (!active) return;
-        const data = (
-          err as { response?: { data?: { error?: string; message?: string } } }
-        ).response?.data;
-        setError(
-          data?.error ??
-            data?.message ??
-            "Could not reach the server. Try again.",
-        );
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-    init();
-    return () => {
-      active = false;
-    };
-  }, [loadSeats, loadCurrentHold]);
-
-  useEffect(() => {
-    if (!id || !token) return;
-    const baseUrl = (
-      api.defaults.baseURL ??
-      import.meta.env.VITE_API_URL ??
-      "/api"
-    ).replace(/\/$/, "");
-    const streamUrl = `${baseUrl}/events/${id}/stream?token=${encodeURIComponent(token)}`;
-    const source = new EventSource(streamUrl);
-
-    source.addEventListener("connected", () => {
-      setRealtimeConnected(true);
-    });
-
-    source.addEventListener("seatChange", () => {
-      loadSeats().catch(() => {});
-    });
-
-    source.onerror = () => {
-      setRealtimeConnected(false);
-    };
-
-    return () => {
-      setRealtimeConnected(false);
-      source.close();
-    };
-  }, [id, token, loadSeats]);
-
-  useEffect(() => {
-    if (!activeHold) {
-      setRemainingMs(0);
-      return;
-    }
-
-    const expiresAtMs = new Date(activeHold.expiresAt).getTime();
-
-    function tick() {
-      const left = expiresAtMs - (Date.now() + clockOffsetMs);
-      if (left <= 0) {
-        setRemainingMs(0);
-        setActiveHold(null);
-        setCouponFeedback(null);
-        loadSeats().catch(() => {});
-        return;
-      }
-      setRemainingMs(left);
-    }
-
-    tick();
-    const timer = setInterval(tick, 1000);
-    return () => clearInterval(timer);
-  }, [activeHold, clockOffsetMs, loadSeats]);
-
-  useEffect(() => {
-    idempotencyKeyRef.current = null;
-  }, [selectedSeatIds]);
+  const lastSequenceRef = useRef<number>(0);
+  const selectedRef = useRef<string[]>([]);
+  selectedRef.current = selectedSeatIds;
 
   const seatLookup = useMemo(() => {
     const map = new Map<
@@ -187,6 +81,193 @@ export function EventDetailPage() {
     return map;
   }, [event]);
 
+  const seatLookupRef = useRef(seatLookup);
+  seatLookupRef.current = seatLookup;
+
+  const applyTakenSnapshot = useCallback((taken: Set<string>) => {
+    setTakenSeatIds(taken);
+
+    const prevSelected = selectedRef.current;
+    const stolen = prevSelected.filter((sid) => taken.has(sid));
+    if (stolen.length > 0) {
+      const labels = stolen.map(
+        (sid) => seatLookupRef.current.get(sid)?.label ?? sid,
+      );
+      setStolenMessages((prev) => [
+        ...new Set([
+          ...prev,
+          `${labels.join(", ")} ${stolen.length === 1 ? "was" : "were"} just taken by someone else and removed from your selection.`,
+        ]),
+      ]);
+      setSelectedSeatIds((curr) => curr.filter((sid) => !taken.has(sid)));
+    }
+  }, []);
+
+  const loadSeats = useCallback(async () => {
+    if (!id) return;
+    const response = await api.get(`/events/${id}/seats`);
+    const payload = (response.data.data ?? response.data) as EventSeatsResponse;
+
+    setEvent(payload.event);
+    setClockOffsetMs(new Date(payload.serverTime).getTime() - Date.now());
+
+    const taken = new Set(
+      payload.seats.filter((s) => s.taken).map((s) => s.id),
+    );
+    applyTakenSnapshot(taken);
+  }, [id, applyTakenSnapshot]);
+
+  const loadCurrentHold = useCallback(async () => {
+    if (!id || !isCustomer) return;
+    try {
+      const response = await api.get("/holds/current", {
+        params: { eventId: id },
+      });
+      const hold = (response.data.data ?? response.data) as HoldResponse;
+      setClockOffsetMs(new Date(hold.serverTime).getTime() - Date.now());
+      setActiveHold(hold);
+      setHoldExpiredBanner(false);
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } }).response
+        ?.status;
+      if (status === 404) {
+        setActiveHold(null);
+      }
+    }
+  }, [id, isCustomer]);
+
+  const initialLoad = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      await Promise.all([loadSeats(), loadCurrentHold()]);
+    } catch (err: unknown) {
+      const data = (
+        err as { response?: { data?: { error?: string; message?: string } } }
+      ).response?.data;
+      setError(
+        data?.error ??
+          data?.message ??
+          "Could not load the seat map. Please retry.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [loadSeats, loadCurrentHold]);
+
+  useEffect(() => {
+    initialLoad();
+  }, [initialLoad]);
+
+  useEffect(() => {
+    if (!id || !token) return;
+
+    let closedByUnmount = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    function connect() {
+      if (closedByUnmount) return;
+      setWsStatus(attempt === 0 ? "connecting" : "reconnecting");
+
+      ws = new WebSocket(buildEventWsUrl(id!, token!));
+
+      ws.onopen = () => {
+        const wasReconnect = attempt > 0;
+        attempt = 0;
+        setReconnectAttempt(0);
+        setWsStatus("live");
+        if (wasReconnect) {
+          loadSeats().catch(() => {});
+          loadCurrentHold().catch(() => {});
+        }
+      };
+
+      ws.onmessage = (msgEvent) => {
+        try {
+          const msg = JSON.parse(msgEvent.data as string) as {
+            type?: string;
+            sequence?: number;
+            seatIds?: string[];
+          };
+
+          if (typeof msg.sequence === "number") {
+            const expected = lastSequenceRef.current + 1;
+            const hasGap =
+              lastSequenceRef.current > 0 && msg.sequence > expected;
+            lastSequenceRef.current = msg.sequence;
+
+            if (hasGap) {
+              loadSeats().catch(() => {});
+              return;
+            }
+          }
+
+          if (
+            msg.type === "held" ||
+            msg.type === "paid" ||
+            msg.type === "released" ||
+            msg.type === "expired" ||
+            msg.type === "refunded"
+          ) {
+            loadSeats().catch(() => {});
+          }
+        } catch {}
+      };
+
+      ws.onclose = () => {
+        if (closedByUnmount) return;
+        attempt += 1;
+        setReconnectAttempt(attempt);
+        setWsStatus("reconnecting");
+        const delayMs = Math.min(500 * 2 ** (attempt - 1), 5000);
+        reconnectTimer = setTimeout(connect, delayMs);
+      };
+
+      ws.onerror = () => {
+        ws?.close();
+      };
+    }
+
+    connect();
+
+    return () => {
+      closedByUnmount = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [id, token, loadSeats, loadCurrentHold]);
+
+  useEffect(() => {
+    if (!activeHold) {
+      setRemainingMs(0);
+      return;
+    }
+
+    const expiresAtMs = new Date(activeHold.expiresAt).getTime();
+
+    function tick() {
+      const left = expiresAtMs - (Date.now() + clockOffsetMs);
+      if (left <= 0) {
+        setRemainingMs(0);
+        setActiveHold(null);
+        setHoldExpiredBanner(true);
+        loadSeats().catch(() => {});
+        return;
+      }
+      setRemainingMs(left);
+    }
+
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [activeHold, clockOffsetMs, loadSeats]);
+
+  useEffect(() => {
+    idempotencyKeyRef.current = null;
+  }, [selectedSeatIds]);
+
   const violationSeatSet = useMemo(
     () => new Set(violations.flatMap((v) => v.seats)),
     [violations],
@@ -201,7 +282,8 @@ export function EventDetailPage() {
     if (!isCustomer || activeHold || takenSeatIds.has(seatId)) return;
     setError("");
     setViolations([]);
-    setConfirmedBooking(null);
+    setStolenMessages([]);
+    setHoldExpiredBanner(false);
     setSelectedSeatIds((prev) =>
       prev.includes(seatId)
         ? prev.filter((sid) => sid !== seatId)
@@ -213,7 +295,8 @@ export function EventDetailPage() {
     if (!id || selectedSeatIds.length === 0) return;
     setError("");
     setViolations([]);
-    setCouponFeedback(null);
+    setStolenMessages([]);
+    setHoldExpiredBanner(false);
     setSubmittingHold(true);
 
     if (!idempotencyKeyRef.current) {
@@ -227,12 +310,8 @@ export function EventDetailPage() {
         { headers: { "Idempotency-Key": idempotencyKeyRef.current } },
       );
       const hold = (response.data.data ?? response.data) as HoldResponse;
-      setClockOffsetMs(new Date(hold.serverTime).getTime() - Date.now());
-      setActiveHold(hold);
-      setCouponInput(hold.couponCode ?? "");
-      setSelectedSeatIds([]);
       idempotencyKeyRef.current = null;
-      await loadSeats();
+      navigate(`/checkout/${hold.holdId}`, { state: { initialHold: hold } });
     } catch (err: unknown) {
       const data = (
         err as {
@@ -250,36 +329,11 @@ export function EventDetailPage() {
       setError(
         data?.error ??
           data?.message ??
-          "Could not reach the server. Try again.",
+          "Could not hold seats. Please check your selection.",
       );
       await loadSeats().catch(() => {});
     } finally {
       setSubmittingHold(false);
-    }
-  }
-
-  async function handleApplyCoupon(nextCode: string) {
-    if (!activeHold) return;
-    setApplyingCoupon(true);
-    setError("");
-    setCouponFeedback(null);
-    try {
-      const response = await api.post(`/holds/${activeHold.holdId}/checkout`, {
-        couponCode: nextCode.trim() || undefined,
-      });
-      const hold = (response.data.data ?? response.data) as HoldResponse;
-      setActiveHold(hold);
-      setCouponInput(hold.couponCode ?? nextCode.trim().toUpperCase());
-      setCouponFeedback(hold.couponFeedback ?? null);
-    } catch (err: unknown) {
-      const data = (
-        err as { response?: { data?: { error?: string; message?: string } } }
-      ).response?.data;
-      setError(
-        data?.error ?? data?.message ?? "Could not apply coupon. Try again.",
-      );
-    } finally {
-      setApplyingCoupon(false);
     }
   }
 
@@ -290,76 +344,53 @@ export function EventDetailPage() {
     try {
       await api.delete(`/holds/${activeHold.holdId}`);
       setActiveHold(null);
-      setCouponInput("");
-      setCouponFeedback(null);
       await loadSeats();
     } catch (err: unknown) {
       const data = (
         err as { response?: { data?: { error?: string; message?: string } } }
       ).response?.data;
-      setError(
-        data?.error ??
-          data?.message ??
-          "Could not reach the server. Try again.",
-      );
+      setError(data?.error ?? data?.message ?? "Could not release hold.");
     } finally {
       setReleasingHold(false);
     }
   }
 
-  async function handlePayHold() {
-    if (!activeHold) return;
-    setPaying(true);
-    setError("");
-    try {
-      const response = await api.post("/bookings", {
-        holdId: activeHold.holdId,
-        ...(activeHold.couponCode ? { couponCode: activeHold.couponCode } : {}),
-      });
-      const booking = (response.data.data ?? response.data) as BookingRecord;
-      setActiveHold(null);
-      setCouponInput("");
-      setCouponFeedback(null);
-      setConfirmedBooking(booking);
-      await loadSeats();
-    } catch (err: unknown) {
-      const data = (
-        err as { response?: { data?: { error?: string; message?: string } } }
-      ).response?.data;
-      setError(
-        data?.error ??
-          data?.message ??
-          "Could not reach the server. Try again.",
-      );
-      await Promise.all([loadSeats(), loadCurrentHold()]).catch(() => {});
-    } finally {
-      setPaying(false);
-    }
-  }
-
   if (loading) {
     return (
-      <main className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
-        <div className="h-64 animate-pulse rounded-3xl border border-white/10 bg-slate-900/60" />
+      <main
+        aria-busy="true"
+        className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6"
+      >
+        <div className="h-40 animate-pulse rounded-3xl border border-white/10 bg-slate-900" />
+        <div className="h-72 animate-pulse rounded-3xl border border-white/10 bg-slate-900" />
       </main>
     );
   }
 
   if (!event) {
     return (
-      <main className="mx-auto max-w-4xl px-4 py-10 sm:px-6">
-        <p
+      <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+        <div
           role="alert"
-          className="rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-3 text-sm text-red-200"
+          className="rounded-2xl border border-red-400/50 bg-red-950/60 p-5 text-sm text-red-200"
         >
-          {error || "Event not found."}
-        </p>
-        <Link
-          to="/events"
-          className="mt-4 inline-block text-sm font-semibold text-violet-300 underline underline-offset-4"
-        >
-          Back to events
-        </Link>
+          <p className="font-semibold">{error || "Event not found."}</p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={initialLoad}
+              className="cursor-pointer rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-700"
+            >
+              Retry
+            </button>
+            <Link
+              to={isOrganizer ? "/organizer/events" : "/events"}
+              className="rounded-xl border border-slate-500 px-4 py-2 text-xs font-semibold text-slate-200 hover:text-white"
+            >
+              Back to events
+            </Link>
+          </div>
+        </div>
       </main>
     );
   }
@@ -375,34 +406,50 @@ export function EventDetailPage() {
     0,
   );
 
-  const pricing = activeHold?.pricing;
-
   return (
-    <main className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+    <main className="mx-auto max-w-6xl px-4 pt-6 pb-28 sm:px-6 sm:pb-12">
+      {/* Top Bar */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <Link
-          to="/events"
-          className="text-sm font-medium text-violet-300 hover:text-violet-200"
+          to={isOrganizer ? "/organizer/events" : "/events"}
+          className="rounded-lg text-sm font-medium text-violet-300 hover:text-violet-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300"
         >
           ← Back to events
         </Link>
 
-        <div className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-300">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span
+            role="status"
+            aria-live="polite"
+            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+              wsStatus === "live"
+                ? "border-emerald-400/40 bg-emerald-950/60 text-emerald-200"
+                : wsStatus === "reconnecting"
+                  ? "border-amber-400/50 bg-amber-950/60 text-amber-200"
+                  : "border-white/10 bg-slate-900 text-slate-300"
+            }`}
+          >
             <span
+              aria-hidden="true"
               className={`h-2 w-2 rounded-full ${
-                realtimeConnected
-                  ? "animate-pulse bg-emerald-400"
-                  : "bg-slate-500"
+                wsStatus === "live"
+                  ? "bg-emerald-400"
+                  : wsStatus === "reconnecting"
+                    ? "animate-pulse bg-amber-400"
+                    : "bg-slate-400"
               }`}
             />
-            {realtimeConnected ? "Live updates" : "Connecting…"}
+            {wsStatus === "live"
+              ? "Live WebSocket"
+              : wsStatus === "reconnecting"
+                ? `Reconnecting (${reconnectAttempt})…`
+                : "Connecting…"}
           </span>
 
-          {user?.role === "ORGANIZER" && user.id === event.organizerId && (
+          {isOrganizer && user?.id === event.organizerId && (
             <Link
-              to={`/events/${event.id}/edit`}
-              className="rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-700"
+              to={`/organizer/events/${event.id}/edit`}
+              className="rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300"
             >
               Edit Event & Layout
             </Link>
@@ -410,269 +457,162 @@ export function EventDetailPage() {
         </div>
       </div>
 
-      <section className="rounded-3xl border border-white/10 bg-slate-900/90 p-6 sm:p-8">
-        <p className="text-xs font-semibold tracking-[0.2em] text-violet-300 uppercase">
-          Event Overview
-        </p>
-        <h1 className="mt-2 text-3xl font-bold text-white">{event.name}</h1>
+      {/* Reconnecting Banner */}
+      {wsStatus === "reconnecting" && (
+        <div
+          role="status"
+          className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/50 bg-amber-950/60 px-4 py-3 text-sm text-amber-200"
+        >
+          <p>
+            Connection lost. Reconnecting automatically—seat availability will
+            sync as soon as connection returns.
+          </p>
+          <button
+            type="button"
+            onClick={() => loadSeats().catch(() => {})}
+            className="cursor-pointer rounded-lg border border-amber-300/50 px-3 py-1 text-xs font-semibold text-amber-100 hover:bg-amber-900/50"
+          >
+            Refresh Now
+          </button>
+        </div>
+      )}
 
-        <div className="mt-6 grid gap-4 sm:grid-cols-4">
-          <div className="rounded-2xl border border-white/10 bg-slate-950 p-4">
+      {/* Event Summary */}
+      <section className="rounded-3xl border border-white/10 bg-slate-900 p-5 sm:p-7">
+        <p className="text-xs font-semibold tracking-[0.2em] text-violet-300 uppercase">
+          Seat Map
+        </p>
+        <h1 className="mt-1.5 text-2xl font-bold text-white sm:text-3xl">
+          {event.name}
+        </h1>
+
+        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-2xl border border-white/10 bg-slate-950 p-3.5">
             <p className="text-xs text-slate-400 uppercase">Starts At</p>
             <p className="mt-1 text-sm font-semibold text-white">
               {formatDateTime(event.startsAt)}
             </p>
           </div>
-          <div className="rounded-2xl border border-white/10 bg-slate-950 p-4">
+          <div className="rounded-2xl border border-white/10 bg-slate-950 p-3.5">
             <p className="text-xs text-slate-400 uppercase">Hold Window</p>
             <p className="mt-1 text-sm font-semibold text-white">
               {event.holdMinutes} minutes
             </p>
           </div>
-          <div className="rounded-2xl border border-white/10 bg-slate-950 p-4">
+          <div className="rounded-2xl border border-white/10 bg-slate-950 p-3.5">
             <p className="text-xs text-slate-400 uppercase">Max Seats</p>
             <p className="mt-1 text-sm font-semibold text-white">
-              {event.maxSeats} per booking
+              {event.maxSeats} per order
             </p>
           </div>
-          <div className="rounded-2xl border border-white/10 bg-slate-950 p-4">
-            <p className="text-xs text-slate-400 uppercase">Availability</p>
+          <div className="rounded-2xl border border-white/10 bg-slate-950 p-3.5">
+            <p className="text-xs text-slate-400 uppercase">Available</p>
             <p className="mt-1 text-sm font-semibold text-white">
-              {availableSeats} / {totalSeats} free
+              {availableSeats} / {totalSeats}
             </p>
           </div>
         </div>
+
+        {/* Section Quick-Jump Chips (helps 360px mobile users find sections fast) */}
+        {event.sections.length > 0 && (
+          <nav
+            aria-label="Jump to section"
+            className="mt-5 flex flex-wrap gap-2"
+          >
+            {event.sections.map((sec) => {
+              const secFree = sec.rows.reduce(
+                (acc, r) =>
+                  acc + r.seats.filter((s) => !takenSeatIds.has(s.id)).length,
+                0,
+              );
+              return (
+                <a
+                  key={sec.id}
+                  href={`#section-${sec.id}`}
+                  className="rounded-xl border border-slate-600 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-violet-400 focus-visible:outline-2 focus-visible:outline-violet-300"
+                >
+                  {sec.name} · {formatPoisha(sec.pricePoisha)} ·{" "}
+                  <span className="text-violet-300">{secFree} free</span>
+                </a>
+              );
+            })}
+          </nav>
+        )}
       </section>
 
-      {isCustomer && activeHold && pricing && (
-        <section className="mt-6 rounded-3xl border border-emerald-400/30 bg-emerald-500/10 p-6">
-          <div className="flex flex-col justify-between gap-4 border-b border-emerald-400/20 pb-5 sm:flex-row sm:items-center">
+      {/* Expired Hold Notice */}
+      {isCustomer && holdExpiredBanner && !activeHold && (
+        <div
+          role="alert"
+          className="mt-5 rounded-2xl border border-amber-400/50 bg-amber-950/60 p-4 text-sm text-amber-100"
+        >
+          <p className="font-semibold">Your previous seat hold expired.</p>
+          <p className="mt-1 text-xs text-amber-200">
+            Those seats were released back on sale. Select seats below to start
+            a new hold.
+          </p>
+        </div>
+      )}
+
+      {/* Active Hold Banner (with link to Checkout Screen) */}
+      {isCustomer && activeHold && (
+        <section className="mt-5 rounded-3xl border border-emerald-400/40 bg-emerald-950/50 p-5">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div>
               <p className="text-xs font-semibold tracking-[0.2em] text-emerald-300 uppercase">
-                Seats Held · Timer Active
-              </p>
-              <h2 className="mt-1 text-xl font-bold text-white">
-                {activeHold.seatIds.length} seat(s) reserved for{" "}
-                <span className="font-mono text-emerald-300">
+                Active Hold ·{" "}
+                <span className="font-mono">
                   {formatCountdown(remainingMs)}
-                </span>
-              </h2>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {activeHold.seatIds.map((sid) => (
-                  <span
-                    key={sid}
-                    className="rounded-lg border border-white/10 bg-slate-950/90 px-2.5 py-1 text-xs text-slate-200"
-                  >
-                    {seatLookup.get(sid)?.label ?? sid} · Net{" "}
-                    {formatPoisha(pricing.netPoishaBySeat[sid] ?? 0)}
-                  </span>
-                ))}
-              </div>
+                </span>{" "}
+                left
+              </p>
+              <p className="mt-1 text-base font-bold text-white">
+                {activeHold.seatIds.length} seat(s) held · Payable{" "}
+                {formatPoisha(activeHold.pricing.payablePoisha)}
+              </p>
             </div>
-
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap gap-3">
               <button
                 type="button"
                 onClick={handleReleaseHold}
-                disabled={releasingHold || paying}
-                className="cursor-pointer rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-2.5 text-sm font-semibold text-red-200 transition hover:bg-red-500/20 disabled:cursor-wait"
+                disabled={releasingHold}
+                className="cursor-pointer rounded-xl border border-red-400/50 bg-red-950/60 px-4 py-2.5 text-sm font-semibold text-red-200 hover:bg-red-900/50"
               >
                 {releasingHold ? "Releasing…" : "Release Hold"}
               </button>
-
-              <button
-                type="button"
-                onClick={handlePayHold}
-                disabled={paying || releasingHold}
-                className="cursor-pointer rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-wait disabled:bg-slate-700"
+              <Link
+                to={`/checkout/${activeHold.holdId}`}
+                className="rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-300"
               >
-                {paying
-                  ? "Paying…"
-                  : `Pay ${formatPoisha(pricing.payablePoisha)}`}
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-5 grid gap-6 lg:grid-cols-2">
-            {/* Coupon Box */}
-            <div className="rounded-2xl border border-white/10 bg-slate-950/80 p-4">
-              <label
-                htmlFor="coupon-code"
-                className="block text-xs font-semibold tracking-wider text-slate-300 uppercase"
-              >
-                Promo / Coupon Code
-              </label>
-              <div className="mt-2 flex gap-2">
-                <input
-                  id="coupon-code"
-                  type="text"
-                  placeholder="e.g. STAGE15"
-                  value={couponInput}
-                  onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                  className="flex-1 rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-2 text-sm text-white placeholder:text-slate-400 focus:border-violet-400 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={applyingCoupon || !couponInput.trim()}
-                  onClick={() => handleApplyCoupon(couponInput)}
-                  className="cursor-pointer rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
-                >
-                  {applyingCoupon ? "Applying…" : "Apply"}
-                </button>
-                {activeHold.couponCode && (
-                  <button
-                    type="button"
-                    disabled={applyingCoupon}
-                    onClick={() => {
-                      setCouponInput("");
-                      handleApplyCoupon("");
-                    }}
-                    className="cursor-pointer rounded-xl border border-slate-600 px-3 py-2 text-xs font-medium text-slate-300 hover:text-white"
-                  >
-                    Remove
-                  </button>
-                )}
-              </div>
-
-              {couponFeedback && (
-                <p
-                  className={`mt-2 text-xs ${
-                    couponFeedback.applied
-                      ? "text-emerald-300"
-                      : "text-amber-300"
-                  }`}
-                >
-                  {couponFeedback.reason}
-                </p>
-              )}
-            </div>
-
-            {/* Price Breakdown */}
-            <dl className="space-y-2 rounded-2xl border border-white/10 bg-slate-950/80 p-4 text-sm">
-              <div className="flex justify-between text-slate-300">
-                <dt>Gross</dt>
-                <dd>{formatPoisha(pricing.grossPoisha)}</dd>
-              </div>
-              <div className="flex justify-between text-emerald-300">
-                <dt>Early Bird (P1 · 12% GOLD/SILVER)</dt>
-                <dd>-{formatPoisha(pricing.earlyBirdPoisha)}</dd>
-              </div>
-              <div className="flex justify-between border-t border-white/10 pt-2 text-slate-200">
-                <dt>Subtotal</dt>
-                <dd>{formatPoisha(pricing.subtotalPoisha)}</dd>
-              </div>
-              <div className="flex justify-between text-emerald-300">
-                <dt>
-                  Booking Discount
-                  {pricing.discountName
-                    ? ` (${pricing.discountName === "P2" ? "P2 · Group 8%" : "P3 · STAGE15"})`
-                    : ""}
-                </dt>
-                <dd>-{formatPoisha(pricing.discountPoisha)}</dd>
-              </div>
-              <div className="flex justify-between text-slate-300">
-                <dt>Service Fee (2.5%, min ৳40, max ৳150)</dt>
-                <dd>{formatPoisha(pricing.feePoisha)}</dd>
-              </div>
-              <div className="flex justify-between text-slate-300">
-                <dt>VAT (5%)</dt>
-                <dd>{formatPoisha(pricing.vatPoisha)}</dd>
-              </div>
-              <div className="flex justify-between border-t border-white/10 pt-2 text-base font-bold text-white">
-                <dt>Total Payable (rounded to BDT)</dt>
-                <dd className="text-violet-300">
-                  {formatPoisha(pricing.payablePoisha)}
-                </dd>
-              </div>
-            </dl>
-          </div>
-        </section>
-      )}
-
-      {isCustomer && !activeHold && (
-        <section className="mt-6 rounded-3xl border border-white/10 bg-slate-900/90 p-5">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-            <div>
-              <p className="text-sm font-semibold text-white">
-                {selectedSeatIds.length === 0
-                  ? `Select up to ${event.maxSeats} seats below to hold them for ${event.holdMinutes} minutes.`
-                  : `${selectedSeatIds.length} seat(s) selected · Gross ${formatPoisha(selectedGrossPoisha)} (discounts, fee & VAT calculated on hold)`}
-              </p>
-              {selectedSeatIds.length > 0 && (
-                <p className="mt-1 text-xs text-slate-400">
-                  {selectedSeatIds
-                    .map((sid) => seatLookup.get(sid)?.label ?? sid)
-                    .join(" • ")}
-                </p>
-              )}
-            </div>
-
-            <div className="flex items-center gap-3">
-              {selectedSeatIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedSeatIds([]);
-                    setViolations([]);
-                    setError("");
-                  }}
-                  className="cursor-pointer rounded-xl border border-slate-600 px-4 py-2.5 text-sm font-medium text-slate-300 hover:text-white"
-                >
-                  Clear
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={selectedSeatIds.length === 0 || submittingHold}
-                onClick={handleHoldSeats}
-                className="cursor-pointer rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
-              >
-                {submittingHold ? "Holding…" : "Hold Selected Seats"}
-              </button>
+                Go to Checkout →
+              </Link>
             </div>
           </div>
         </section>
       )}
 
-      {isCustomer && confirmedBooking && !activeHold && (
-        <section className="mt-6 rounded-3xl border border-violet-400/40 bg-violet-500/10 p-6">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-            <div>
-              <p className="text-xs font-semibold tracking-[0.2em] text-violet-300 uppercase">
-                Booking Confirmed · {confirmedBooking.status}
-              </p>
-              <h2 className="mt-1 text-xl font-bold text-white">
-                Paid {formatPoisha(confirmedBooking.payablePoisha ?? 0)} for{" "}
-                {confirmedBooking.seats.length} seat(s)
-              </h2>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {confirmedBooking.seats.map((bs) => (
-                  <span
-                    key={bs.id}
-                    className="rounded-lg border border-white/10 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
-                  >
-                    {bs.seat.row.section.name} · Row {bs.seat.row.name} · Seat{" "}
-                    {bs.seat.number}
-                    {bs.ticket ? ` (${bs.ticket.code})` : ""}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            <Link
-              to="/bookings"
-              className="inline-flex items-center justify-center rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-700"
-            >
-              View My Bookings
-            </Link>
-          </div>
-        </section>
+      {/* Stolen Seat Alert */}
+      {stolenMessages.length > 0 && (
+        <div
+          role="alert"
+          className="mt-5 rounded-2xl border border-amber-400/50 bg-amber-950/60 px-4 py-3 text-sm text-amber-100"
+        >
+          <p className="font-semibold">
+            Some seats were taken while you browsed:
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-xs">
+            {stolenMessages.map((msg, i) => (
+              <li key={i}>{msg}</li>
+            ))}
+          </ul>
+        </div>
       )}
 
+      {/* Rule Violations & Errors */}
       {(error || violations.length > 0) && (
         <div
           role="alert"
-          className="mt-6 rounded-2xl border border-red-400/40 bg-red-500/10 px-5 py-4 text-sm text-red-200"
+          className="mt-5 rounded-2xl border border-red-400/50 bg-red-950/60 px-4 py-3.5 text-sm text-red-200"
         >
           {error && <p className="font-semibold">{error}</p>}
           {violations.length > 0 && (
@@ -693,124 +633,210 @@ export function EventDetailPage() {
         </div>
       )}
 
-      <div className="mt-6 flex flex-wrap items-center gap-4 text-xs text-slate-300">
+      {/* Non-colour Accessible Legend */}
+      <div className="mt-6 flex flex-wrap items-center gap-4 text-xs font-medium text-slate-300">
         <span className="inline-flex items-center gap-2">
-          <span className="h-4 w-4 rounded border border-slate-600 bg-slate-950" />
+          <span
+            aria-hidden="true"
+            className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-500 bg-slate-950 text-[11px] text-white"
+          >
+            1
+          </span>
           Available
         </span>
         {isCustomer && (
           <span className="inline-flex items-center gap-2">
-            <span className="h-4 w-4 rounded border border-violet-400 bg-violet-600" />
+            <span
+              aria-hidden="true"
+              className="flex h-6 w-6 items-center justify-center rounded-md border-2 border-violet-300 bg-violet-600 text-[11px] font-bold text-white"
+            >
+              ✓
+            </span>
             Selected
           </span>
         )}
         {isCustomer && (
           <span className="inline-flex items-center gap-2">
-            <span className="h-4 w-4 rounded border border-emerald-400 bg-emerald-600" />
+            <span
+              aria-hidden="true"
+              className="flex h-6 w-6 items-center justify-center rounded-md border-2 border-dashed border-emerald-300 bg-emerald-700 text-[11px] font-bold text-white"
+            >
+              H
+            </span>
             Held by you
           </span>
         )}
         <span className="inline-flex items-center gap-2">
-          <span className="h-4 w-4 rounded border border-slate-700 bg-slate-800/60 opacity-50" />
-          Taken / Held
+          <span
+            aria-hidden="true"
+            className="flex h-6 w-6 items-center justify-center rounded-md border border-dashed border-slate-600 bg-slate-900 text-[11px] text-slate-400 line-through"
+          >
+            ×
+          </span>
+          Taken
         </span>
       </div>
 
-      <section className="mt-6 space-y-6">
-        <div className="rounded-2xl border border-violet-400/30 bg-violet-500/10 py-2.5 text-center text-xs font-semibold tracking-[0.3em] text-violet-200 uppercase">
-          Stage
-        </div>
+      {/* Empty Seat Map State */}
+      {event.sections.length === 0 ? (
+        <section className="mt-6 rounded-3xl border border-white/10 bg-slate-900 p-8 text-center">
+          <h2 className="text-lg font-semibold text-white">
+            No seating configured yet
+          </h2>
+          <p className="mt-1 text-sm text-slate-300">
+            The organizer has not added sections to this event yet.
+          </p>
+        </section>
+      ) : (
+        <section className="mt-6 space-y-6">
+          <div className="rounded-2xl border border-violet-400/40 bg-violet-950/60 py-2.5 text-center text-xs font-semibold tracking-[0.3em] text-violet-200 uppercase">
+            Stage
+          </div>
 
-        {event.sections.map((section) => {
-          const sectionSeats = section.rows.reduce(
-            (sum, r) => sum + r.seats.length,
-            0,
-          );
-          return (
-            <div
-              key={section.id}
-              className="rounded-3xl border border-white/10 bg-slate-900/90 p-6"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-4">
-                <div>
-                  <h2 className="text-xl font-bold text-white">
-                    {section.name}
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    {section.rows.length} rows · {sectionSeats} seats
-                  </p>
-                </div>
-                <span className="rounded-xl bg-violet-600/20 px-3.5 py-1.5 text-sm font-semibold text-violet-300">
-                  {formatPoisha(section.pricePoisha)}
-                </span>
-              </div>
-
-              <div className="mt-5 space-y-3">
-                {section.rows.map((row) => (
-                  <div
-                    key={row.id}
-                    className="flex flex-col gap-2 sm:flex-row sm:items-center"
-                  >
-                    <span className="w-16 shrink-0 text-xs font-semibold tracking-wider text-slate-300 uppercase">
-                      Row {row.name}
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {row.seats.map((seat) => {
-                        const isMine = heldSeatSet.has(seat.id);
-                        const isTaken = takenSeatIds.has(seat.id);
-                        const isSelected = selectedSeatIds.includes(seat.id);
-                        const isViolation = violationSeatSet.has(seat.id);
-
-                        let seatStyle =
-                          "border-slate-600 bg-slate-950 text-slate-200 hover:border-violet-400";
-                        if (isMine) {
-                          seatStyle =
-                            "border-emerald-400 bg-emerald-600 text-white font-semibold";
-                        } else if (isTaken) {
-                          seatStyle =
-                            "border-slate-800 bg-slate-800/50 text-slate-500 cursor-not-allowed";
-                        } else if (isSelected) {
-                          seatStyle =
-                            "border-violet-300 bg-violet-600 text-white font-semibold";
-                        }
-
-                        if (isViolation) {
-                          seatStyle += " ring-2 ring-red-400";
-                        }
-
-                        return (
-                          <button
-                            key={seat.id}
-                            type="button"
-                            disabled={
-                              !isCustomer || Boolean(activeHold) || isTaken
-                            }
-                            onClick={() => toggleSeat(seat.id)}
-                            title={
-                              isMine
-                                ? "Held by you"
-                                : isTaken
-                                  ? "Taken"
-                                  : `${section.name} Row ${row.name} Seat ${seat.number}`
-                            }
-                            className={`flex h-9 w-9 items-center justify-center rounded-lg border text-xs transition ${
-                              isCustomer && !activeHold && !isTaken
-                                ? "cursor-pointer"
-                                : "cursor-default"
-                            } ${seatStyle}`}
-                          >
-                            {seat.number}
-                          </button>
-                        );
-                      })}
-                    </div>
+          {event.sections.map((section) => {
+            const sectionSeats = section.rows.reduce(
+              (sum, r) => sum + r.seats.length,
+              0,
+            );
+            return (
+              <div
+                key={section.id}
+                id={`section-${section.id}`}
+                className="rounded-3xl border border-white/10 bg-slate-900 p-4 sm:p-6"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-4">
+                  <div>
+                    <h2 className="text-lg font-bold text-white sm:text-xl">
+                      {section.name}
+                    </h2>
+                    <p className="text-xs text-slate-300">
+                      {section.rows.length} rows · {sectionSeats} seats
+                    </p>
                   </div>
-                ))}
+                  <span className="rounded-xl bg-violet-600 px-3.5 py-1.5 text-sm font-semibold text-white">
+                    {formatPoisha(section.pricePoisha)}
+                  </span>
+                </div>
+
+                {/* Horizontally scrollable rows keep true left/right seat adjacency at 360px */}
+                <div className="mt-4 space-y-3 overflow-x-auto pb-2">
+                  {section.rows.map((row) => (
+                    <div
+                      key={row.id}
+                      className="sm:flex sm:items-center sm:gap-3"
+                    >
+                      <span className="mb-1.5 block w-14 shrink-0 text-xs font-semibold tracking-wider text-slate-300 uppercase sm:sticky sm:left-0 sm:z-10 sm:mb-0 sm:bg-slate-900 sm:py-1">
+                        Row {row.name}
+                      </span>
+                      <div className="grid grid-cols-5 sm:grid-cols-7 md:grid-cols-10 lg:grid-cols-12 flex-1 gap-1 sm:gap-1.5">
+                        {row.seats.map((seat) => {
+                          const isMine = heldSeatSet.has(seat.id);
+                          const isTaken = takenSeatIds.has(seat.id);
+                          const isSelected = selectedSeatIds.includes(seat.id);
+                          const isViolation = violationSeatSet.has(seat.id);
+
+                          let stateLabel = "available";
+                          let badge = String(seat.number);
+                          let seatStyle =
+                            "border-slate-500 bg-slate-950 text-white hover:border-violet-400";
+
+                          if (isMine) {
+                            stateLabel = "held by you";
+                            badge = `H${seat.number}`;
+                            seatStyle =
+                              "border-2 border-dashed border-emerald-300 bg-emerald-700 text-white font-bold";
+                          } else if (isTaken) {
+                            stateLabel = "taken";
+                            badge = "×";
+                            seatStyle =
+                              "border-dashed border-slate-600 bg-slate-900 text-slate-400 line-through cursor-not-allowed";
+                          } else if (isSelected) {
+                            stateLabel = "selected";
+                            badge = `✓${seat.number}`;
+                            seatStyle =
+                              "border-2 border-violet-300 bg-violet-600 text-white font-bold";
+                          }
+
+                          if (isViolation) {
+                            seatStyle += " ring-2 ring-red-400";
+                          }
+
+                          return (
+                            <button
+                              key={seat.id}
+                              type="button"
+                              disabled={
+                                !isCustomer || Boolean(activeHold) || isTaken
+                              }
+                              aria-pressed={isCustomer ? isSelected : undefined}
+                              aria-label={`${section.name} Row ${row.name} Seat ${seat.number}, ${stateLabel}`}
+                              onClick={() => toggleSeat(seat.id)}
+                              className={`flex aspect-square w-full items-center justify-center rounded-md border text-[11px] transition sm:rounded-lg sm:text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 ${
+                                isCustomer && !activeHold && !isTaken
+                                  ? "cursor-pointer"
+                                  : "cursor-default"
+                              } ${seatStyle}`}
+                            >
+                              {badge}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
+            );
+          })}
+        </section>
+      )}
+
+      {/* Sticky Selection Bar (fits 360px cleanly) */}
+      {isCustomer && !activeHold && (
+        <section className="fixed inset-x-0 bottom-0 z-20 border-t border-white/15 bg-slate-900/95 px-4 py-3 backdrop-blur sm:static sm:mt-6 sm:rounded-3xl sm:border sm:p-5">
+          <div className="mx-auto flex max-w-6xl flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div>
+              <p className="text-sm font-semibold text-white">
+                {selectedSeatIds.length === 0
+                  ? `Select up to ${event.maxSeats} seats`
+                  : `${selectedSeatIds.length} selected · Gross ${formatPoisha(selectedGrossPoisha)}`}
+              </p>
+              {selectedSeatIds.length > 0 && (
+                <p className="mt-0.5 truncate text-xs text-slate-300">
+                  {selectedSeatIds
+                    .map((sid) => seatLookup.get(sid)?.label ?? sid)
+                    .join(" • ")}
+                </p>
+              )}
             </div>
-          );
-        })}
-      </section>
+
+            <div className="flex items-center gap-2.5">
+              {selectedSeatIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSeatIds([]);
+                    setViolations([]);
+                    setStolenMessages([]);
+                    setError("");
+                  }}
+                  className="cursor-pointer rounded-xl border border-slate-500 px-3.5 py-2.5 text-sm font-semibold text-slate-200 hover:text-white focus-visible:outline-2 focus-visible:outline-violet-300"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={selectedSeatIds.length === 0 || submittingHold}
+                onClick={handleHoldSeats}
+                className="flex-1 cursor-pointer rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-300 sm:flex-initial"
+              >
+                {submittingHold ? "Holding…" : "Hold & Checkout"}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
     </main>
   );
 }

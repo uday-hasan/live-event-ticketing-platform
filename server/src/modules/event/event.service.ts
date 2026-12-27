@@ -196,7 +196,6 @@ const EventService = {
             );
           }
 
-          // Remove stale BookingSeat rows from EXPIRED/CANCELLED holds before deleting seats
           await tx.bookingSeat.deleteMany({
             where: {
               seat: {

@@ -325,7 +325,6 @@ async function createHoldAttempt(
         });
         const validSeatIds = seats.map((s) => s.id);
 
-        // 409 check on seats that belong to this event
         if (validSeatIds.length > 0) {
           const active = await tx.bookingSeat.findMany({
             where: { seatId: { in: validSeatIds }, taken: true },
@@ -345,7 +344,6 @@ async function createHoldAttempt(
           }
         }
 
-        // Collect all 422 rule violations together
         const violations: HoldViolation[] = [];
 
         if (seats.length !== uniqueIds.length) {

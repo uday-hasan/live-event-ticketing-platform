@@ -16,7 +16,7 @@ const sectionsArraySchema = z
   .min(1, "At least 1 section is required")
   .superRefine((sections, ctx) => {
     const seenSections = new Map<string, string>();
-    const seenRows = new Map<string, string>(); // rowKey -> first section name
+    const seenRows = new Map<string, string>();
 
     sections.forEach((section, sIdx) => {
       const secKey = section.name.trim().toLowerCase();

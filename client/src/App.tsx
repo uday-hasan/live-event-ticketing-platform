@@ -10,6 +10,7 @@ import { EventFormPage } from "./pages/EventFormPage";
 import { BookingsPage } from "./pages/BookingPage";
 import { OrganizerDashboardPage } from "./pages/OrganizerDashboardPage";
 import { OrganizerEventsPage } from "./pages/OrganizerEventsPage";
+import { CheckoutPage } from "./pages/CheckoutPage";
 
 function CustomerLayout() {
   const user = useAuthStore((s) => s.user);
@@ -61,6 +62,14 @@ export default function App() {
           element={
             <ProtectedRoute allowedRoles={["CUSTOMER"]}>
               <BookingsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/checkout/:holdId"
+          element={
+            <ProtectedRoute allowedRoles={["CUSTOMER"]}>
+              <CheckoutPage />
             </ProtectedRoute>
           }
         />

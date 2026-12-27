@@ -102,7 +102,6 @@ const BookingService = {
   payHold: async (customerId: string, holdId: string, couponCode?: string) => {
     const now = new Date();
 
-    // Lazily expire stale holds first so expired holds never stay stuck
     const expiredByEvent = await prisma.$transaction((tx) =>
       HoldService.expireStaleHolds(tx, now),
     );
@@ -110,7 +109,6 @@ const BookingService = {
 
     const paidBooking = await prisma.$transaction(
       async (tx) => {
-        // Lock the booking row to prevent concurrent pay/release races
         await tx.$queryRaw(
           Prisma.sql`SELECT "id" FROM "Booking" WHERE "id" = ${holdId} FOR UPDATE`,
         );
