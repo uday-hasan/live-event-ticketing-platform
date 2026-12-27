@@ -2,35 +2,40 @@ services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-concert}
-      POSTGRES_USER: ${POSTGRES_USER:-concert}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-concert}
+      POSTGRES_DB: ${POSTGRES_DB:-ticket}
+      POSTGRES_USER: ${POSTGRES_USER:-ticket}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ticket}
+    ports:
+      - "5434:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "pg_isready -U ${POSTGRES_USER:-concert} -d ${POSTGRES_DB:-concert}",
+          "pg_isready -U ${POSTGRES_USER:-ticket} -d ${POSTGRES_DB:-ticket}",
         ]
       interval: 5s
       timeout: 5s
       retries: 20
 
-  redis:
-    image: redis:7-alpine
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
+  # redis:
+  #   image: redis:7-alpine
+  #   healthcheck:
+  #     test: ["CMD", "redis-cli", "ping"]
+  #     interval: 5s
+  #     timeout: 5s
+  #     retries: 20
 
   server:
     build:
       context: ./server
-      target: development
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-concert}:${POSTGRES_PASSWORD:-concert}@db:5432/${POSTGRES_DB:-concert}
+      PORT: 5000 # port inside the container
+      POSTGRES_DB: ${POSTGRES_DB:-ticket}
+      POSTGRES_USER: ${POSTGRES_USER:-ticket}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ticket}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ticket}:${POSTGRES_PASSWORD:-ticket}@db:5432/${POSTGRES_DB:-ticket}
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:-change-me}
       SEED_PASSWORD: ${SEED_PASSWORD:-Password123!}
@@ -42,7 +47,7 @@ services:
       FAILED_SIGNIN_RATE_LIMIT_WINDOW_MS: ${FAILED_SIGNIN_RATE_LIMIT_WINDOW_MS:-900000}
       TZ: Asia/Dhaka
     ports:
-      - "5000:5000"
+      - "5001:5000"
     healthcheck:
       test:
         [
@@ -55,40 +60,39 @@ services:
     volumes:
       - ./server:/app
       - /app/node_modules
+      - /app/src/generated
     depends_on:
       db:
         condition: service_healthy
-      redis:
-        condition: service_healthy
+      # redis:
+      #   condition: service_healthy
 
-  worker:
-    build:
-      context: ./server
-      target: development
-    command: npm run dev:worker
-    environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-concert}:${POSTGRES_PASSWORD:-concert}@db:5432/${POSTGRES_DB:-concert}
-      REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:-change-me}
-      SEED_PASSWORD: ${SEED_PASSWORD:-Password123!}
-      TZ: Asia/Dhaka
-    volumes:
-      - ./server:/app
-      - /app/node_modules
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      server:
-        condition: service_healthy
+  # worker:
+  #   build:
+  #     context: ./server
+  #   command: npm run dev:worker
+  #   environment:
+  #     DATABASE_URL: postgresql://${POSTGRES_USER:-ticket}:${POSTGRES_PASSWORD:-ticket}@db:5432/${POSTGRES_DB:-ticket}
+  #     REDIS_URL: redis://redis:6379
+  #     JWT_SECRET: ${JWT_SECRET:-change-me}
+  #     SEED_PASSWORD: ${SEED_PASSWORD:-Password123!}
+  #     TZ: Asia/Dhaka
+  #   volumes:
+  #     - ./server:/app
+  #     - /app/node_modules
+  #   depends_on:
+  #     db:
+  #       condition: service_healthy
+  #     redis:
+  #       condition: service_healthy
+  #     server:
+  #       condition: service_healthy
 
   client:
     build:
       context: ./client
-      target: development
     ports:
-      - "5173:5173"
+      - "5174:5173"
     volumes:
       - ./client:/app
       - /app/node_modules
