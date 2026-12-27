@@ -6,6 +6,7 @@ import auth from "./middleware/auth.js";
 import eventRoutes from "./modules/event/event.route.js";
 import holdRoutes from "./modules/hold/hold.route.js";
 import bookingRoutes from "./modules/booking/booking.route.js";
+import reportRoutes from "./modules/report/report.route.js";
 
 const app: Application = express();
 
@@ -18,6 +19,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/events", eventRoutes);
 app.use("/api/holds", holdRoutes);
 app.use("/api/bookings", bookingRoutes);
+app.use("/api/reports", reportRoutes);
 app.use(errorHandler);
 
 export default app;
