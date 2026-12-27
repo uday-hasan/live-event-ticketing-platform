@@ -1,4 +1,4 @@
-import { Link, NavLink, useLocation } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import useAuthStore, { type AuthState } from "../store/auth";
 
 const linkStyle =
@@ -19,6 +19,7 @@ export function Navbar() {
   const user = useAuthStore((state: AuthState) => state.user);
   const clear = useAuthStore((state: AuthState) => state.clear);
   const { pathname, search } = useLocation();
+  const navigate = useNavigate();
 
   const isLogin = pathname === "/signin";
   const isRegister =
@@ -26,7 +27,7 @@ export function Navbar() {
 
   function signOut() {
     clear();
-    window.location.assign("/events");
+    navigate("/signin", { replace: true });
   }
 
   return (

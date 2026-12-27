@@ -177,3 +177,50 @@ export interface HoldResponse {
   pricing: HoldPricing;
   couponFeedback?: CouponFeedback;
 }
+
+export interface DailyReportRow {
+  date: string;
+  bookingsCount: number;
+  revenuePoisha: number;
+}
+
+export interface SectionOccupancyRow {
+  sectionId: string;
+  name: string;
+  pricePoisha: number;
+  totalSeats: number;
+  seatsSold: number;
+  occupancyPercent: number;
+  refundsPaidPoisha: number;
+}
+
+export interface SectionReportResponse {
+  sections: SectionOccupancyRow[];
+  totals: {
+    totalSeats: number;
+    seatsSold: number;
+    occupancyPercent: number;
+    refundsPaidPoisha: number;
+  };
+}
+
+export interface BookingReportItem {
+  id: string;
+  status: string;
+  customerEmail: string;
+  customerName: string;
+  payablePoisha: number;
+  seatCount: number;
+  refundedPoisha: number;
+  createdAt: string;
+}
+
+export interface BookingReportResponse {
+  items: BookingReportItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    totalItems: number;
+    totalPages: number;
+  };
+}

@@ -12,9 +12,9 @@ api.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401) {
       useAuthStore.getState().clear();
-      if (!window.location.pathname.startsWith("/login")) {
+      if (!window.location.pathname.startsWith("/signin")) {
         window.location.assign(
-          `/login?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`,
+          `/signin?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`,
         );
       }
     }

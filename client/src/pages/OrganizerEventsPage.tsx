@@ -127,16 +127,22 @@ export function OrganizerEventsPage() {
                   )}
                 </div>
 
-                <div className="mt-6 flex items-center gap-3">
+                <div className="mt-6 flex items-center gap-2.5">
+                  <Link
+                    to={`/organizer/dashboard?eventId=${ev.id}`}
+                    className="flex-1 rounded-xl border border-slate-600 px-3 py-2.5 text-center text-sm font-semibold text-slate-200 transition hover:border-violet-400 hover:text-white"
+                  >
+                    Reports
+                  </Link>
                   <Link
                     to={`/organizer/events/${ev.id}`}
-                    className="flex-1 rounded-xl border border-slate-600 px-4 py-2.5 text-center text-sm font-semibold text-slate-200 transition hover:border-violet-400 hover:text-white"
+                    className="flex-1 rounded-xl border border-slate-600 px-3 py-2.5 text-center text-sm font-semibold text-slate-200 transition hover:border-violet-400 hover:text-white"
                   >
                     View
                   </Link>
                   <Link
                     to={`/organizer/events/${ev.id}/edit`}
-                    className="flex-1 rounded-xl bg-violet-600 px-4 py-2.5 text-center text-sm font-semibold text-white transition hover:bg-violet-700"
+                    className="flex-1 rounded-xl bg-violet-600 px-3 py-2.5 text-center text-sm font-semibold text-white transition hover:bg-violet-700"
                   >
                     Update
                   </Link>

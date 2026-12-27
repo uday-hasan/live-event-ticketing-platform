@@ -16,7 +16,7 @@ export function ProtectedRoute({
 
   if (!token || !user) {
     const returnTo = encodeURIComponent(location.pathname + location.search);
-    return <Navigate to={`/login?returnTo=${returnTo}`} replace />;
+    return <Navigate to={`/signin?returnTo=${returnTo}`} replace />;
   }
 
   if (allowedRoles && !allowedRoles.includes(user.role)) {
