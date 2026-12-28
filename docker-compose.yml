@@ -33,7 +33,7 @@ services:
     build:
       context: ./server
     environment:
-      PORT: 5000 # port inside the container
+      PORT: 5000
       POSTGRES_DB: ${POSTGRES_DB:-ticket}
       POSTGRES_USER: ${POSTGRES_USER:-ticket}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ticket}
@@ -49,7 +49,7 @@ services:
       FAILED_SIGNIN_RATE_LIMIT_WINDOW_MS: ${FAILED_SIGNIN_RATE_LIMIT_WINDOW_MS:-900000}
       TZ: Asia/Dhaka
     ports:
-      - "5001:5000"
+      - "5000:5000"
     healthcheck:
       test:
         [
@@ -69,39 +69,19 @@ services:
       redis:
         condition: service_healthy
 
-  # worker:
-  #   build:
-  #     context: ./server
-  #   command: npm run dev:worker
-  #   environment:
-  #     DATABASE_URL: postgresql://${POSTGRES_USER:-ticket}:${POSTGRES_PASSWORD:-ticket}@db:5432/${POSTGRES_DB:-ticket}
-  #     REDIS_URL: redis://redis:6379
-  #     JWT_SECRET: ${JWT_SECRET:-change-me}
-  #     SEED_PASSWORD: ${SEED_PASSWORD:-Password123!}
-  #     TZ: Asia/Dhaka
-  #   volumes:
-  #     - ./server:/app
-  #     - /app/node_modules
-  #   depends_on:
-  #     db:
-  #       condition: service_healthy
-  #     redis:
-  #       condition: service_healthy
-  #     server:
-  #       condition: service_healthy
-
   client:
     build:
       context: ./client
     ports:
-      - "5174:5173"
+      - "5173:5173"
     environment:
       VITE_PROXY_TARGET: http://server:5000
     volumes:
       - ./client:/app
       - /app/node_modules
     depends_on:
-      - server
+      server:
+        condition: service_healthy
 
 volumes:
   postgres_data:

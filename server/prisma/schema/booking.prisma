@@ -30,6 +30,7 @@ model Booking {
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
   seats           BookingSeat[]
+  payments Payment[]
 
   @@unique([customerId, idempotencyKey])
   @@index([eventId, status, createdAt])
@@ -58,4 +59,16 @@ model Ticket {
   bookingSeat   BookingSeat @relation(fields: [bookingSeatId], references: [id])
   code          String      @unique
   createdAt     DateTime    @default(now())
+}
+
+model Payment {
+  id         String   @id @default(cuid())
+  bookingId  String
+  booking    Booking  @relation(fields: [bookingId], references: [id])
+  paymentRef String
+  amountBdt  Int
+  succeeded  Boolean
+  createdAt  DateTime @default(now())
+
+  @@index([bookingId, createdAt])
 }
