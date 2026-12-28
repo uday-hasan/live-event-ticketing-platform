@@ -5,6 +5,7 @@ model Promotion {
   percent     Int
   cutoffAt    DateTime
   sectionNames String[]
+  minSeats     Int      @default(1)
   @@index([eventId])
 }
 
@@ -22,7 +23,7 @@ model Coupon {
 model FeeRule {
   id             String @id @default(cuid())
   eventId        String @unique
-  percent        Int
+  percent        Float
   minPoisha      Int
   maxPoisha      Int
 }

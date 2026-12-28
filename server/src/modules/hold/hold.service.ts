@@ -67,9 +67,15 @@ async function computePricingForBooking(
   at: Date,
   couponCode?: string,
 ) {
-  const promotions = await tx.promotion.findMany({
-    where: { eventId: booking.eventId },
-  });
+  const [promotions, feeRule, vatRule] = await Promise.all([
+    tx.promotion.findMany({ where: { eventId: booking.eventId } }),
+    tx.feeRule.findUnique({ where: { eventId: booking.eventId } }),
+    tx.vatRule.findUnique({ where: { eventId: booking.eventId } }),
+  ]);
+
+  if (!feeRule || !vatRule) {
+    throw new HttpError(500, "Pricing rules not configured for this event");
+  }
 
   const normalizedCoupon = couponCode?.trim().toUpperCase() || undefined;
   const dbCoupon = normalizedCoupon
@@ -98,6 +104,7 @@ async function computePricingForBooking(
       percent: p.percent,
       cutoffAt: p.cutoffAt,
       sectionNames: p.sectionNames,
+      minSeats: p.minSeats,
     })),
     dbCoupon
       ? {
@@ -109,8 +116,12 @@ async function computePricingForBooking(
         }
       : null,
     at,
-    undefined,
-    undefined,
+    {
+      percent: feeRule.percent,
+      minPoisha: feeRule.minPoisha,
+      maxPoisha: feeRule.maxPoisha,
+    },
+    { percent: vatRule.percent },
     normalizedCoupon,
   );
 
@@ -118,48 +129,37 @@ async function computePricingForBooking(
   let effectiveCouponCode: string | null = null;
 
   if (normalizedCoupon) {
-    const fallbackStage15 =
-      !dbCoupon && normalizedCoupon === "STAGE15"
-        ? {
-            code: "STAGE15",
-            thresholdPoisha: 500_000,
-            cutoffAt: new Date("2027-01-10T00:00:00+06:00"),
-          }
-        : null;
-
-    const rule = dbCoupon ?? fallbackStage15;
-
-    if (!rule) {
+    if (!dbCoupon) {
       couponFeedback = {
         applied: false,
         code: normalizedCoupon,
         reason: `Coupon "${normalizedCoupon}" is not valid for this event.`,
       };
-    } else if (at.getTime() >= rule.cutoffAt.getTime()) {
+    } else if (at.getTime() >= dbCoupon.cutoffAt.getTime()) {
       couponFeedback = {
         applied: false,
         code: normalizedCoupon,
         reason: `Coupon "${normalizedCoupon}" has expired.`,
       };
-    } else if (pricing.subtotalPoisha < rule.thresholdPoisha) {
-      const minBdt = (rule.thresholdPoisha / 100).toLocaleString("en-BD");
+    } else if (pricing.subtotalPoisha < dbCoupon.thresholdPoisha) {
+      const minBdt = (dbCoupon.thresholdPoisha / 100).toLocaleString("en-BD");
       couponFeedback = {
         applied: false,
         code: normalizedCoupon,
         reason: `Coupon "${normalizedCoupon}" requires a subtotal of at least ৳${minBdt}.`,
       };
-    } else if (pricing.discountName === "P3") {
-      effectiveCouponCode = normalizedCoupon;
+    } else if (pricing.discountName === dbCoupon.code) {
+      effectiveCouponCode = dbCoupon.code;
       couponFeedback = {
         applied: true,
-        code: normalizedCoupon,
-        reason: `Coupon "${normalizedCoupon}" applied.`,
+        code: dbCoupon.code,
+        reason: `Coupon "${dbCoupon.code}" applied.`,
       };
     } else {
       couponFeedback = {
         applied: false,
-        code: normalizedCoupon,
-        reason: `Group discount (P2) gives a larger or equal discount, so P2 was applied instead.`,
+        code: dbCoupon.code,
+        reason: `"${pricing.discountName}" gives a larger or equal discount, so it was applied instead.`,
       };
     }
   }

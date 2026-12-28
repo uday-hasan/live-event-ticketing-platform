@@ -155,9 +155,19 @@ const BookingService = {
           );
         }
 
-        const promotions = await tx.promotion.findMany({
-          where: { eventId: booking.eventId },
-        });
+        const [promotions, feeRule, vatRule] = await Promise.all([
+          tx.promotion.findMany({ where: { eventId: booking.eventId } }),
+          tx.feeRule.findUnique({ where: { eventId: booking.eventId } }),
+          tx.vatRule.findUnique({ where: { eventId: booking.eventId } }),
+        ]);
+
+        if (!feeRule || !vatRule) {
+          throw new HttpError(
+            500,
+            "Pricing rules not configured for this event",
+          );
+        }
+
         const effectiveCouponInput =
           couponCode ?? booking.couponCode ?? undefined;
         const normalizedCoupon = effectiveCouponInput?.trim().toUpperCase();
@@ -188,6 +198,7 @@ const BookingService = {
             percent: p.percent,
             cutoffAt: p.cutoffAt,
             sectionNames: p.sectionNames,
+            minSeats: p.minSeats,
           })),
           coupon
             ? {
@@ -199,9 +210,13 @@ const BookingService = {
               }
             : null,
           at,
-          undefined,
-          undefined,
-          couponCode,
+          {
+            percent: feeRule.percent,
+            minPoisha: feeRule.minPoisha,
+            maxPoisha: feeRule.maxPoisha,
+          },
+          { percent: vatRule.percent },
+          normalizedCoupon,
         );
 
         const updated = await tx.booking.updateMany({

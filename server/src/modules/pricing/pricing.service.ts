@@ -10,7 +10,8 @@ export interface PromotionRule {
   name: string;
   percent: number;
   cutoffAt: Date;
-  sectionNames: string[];
+  sectionNames: string[]; // non-empty => per-seat promo; empty => booking-level promo
+  minSeats?: number;
 }
 
 export interface CouponRule {
@@ -34,6 +35,7 @@ export interface VatRuleInput {
 export interface PricedBooking {
   grossPoisha: number;
   earlyBirdPoisha: number;
+  earlyBirdLabel: string | null;
   subtotalPoisha: number;
   discountPoisha: number;
   discountName: string;
@@ -43,104 +45,127 @@ export interface PricedBooking {
   netPoishaBySeat: Record<string, number>;
 }
 
-const EARLY_BIRD_CUTOFF = new Date("2027-01-01T00:00:00+06:00");
-const STAGE15_CUTOFF = new Date("2027-01-10T00:00:00+06:00");
-
 const PricingService = {
   roundHalfUp: (numerator: number, denominator: number): number => {
     const quotient = Math.trunc(numerator / denominator);
     const remainder = numerator % denominator;
     return remainder * 2 >= denominator ? quotient + 1 : quotient;
   },
+
   roundPercentHalfUp: (amountPoisha: number, percent: number): number => {
-    const basisPoints = Math.round(percent * 100);
+    const basisPoints =
+      percent >= 100 ? Math.round(percent) : Math.round(percent * 100);
     return PricingService.roundHalfUp(amountPoisha * basisPoints, 10_000);
   },
+
   priceBooking: (
     seats: PriceableSeat[],
     promotions: PromotionRule[],
     coupon: CouponRule | null,
     at: Date,
-    feeRule: FeeRuleInput = {
-      percent: 2.5,
-      minPoisha: 4_000,
-      maxPoisha: 15_000,
-    },
-    vatRule: VatRuleInput = { percent: 5 },
+    feeRule: FeeRuleInput,
+    vatRule: VatRuleInput,
     couponCode?: string,
   ): PricedBooking => {
+    // Step 1: Gross
     const grossPoisha = seats.reduce((sum, s) => sum + s.pricePoisha, 0);
 
-    const earlyBirdRule = promotions.find((p) => p.name === "P1") ?? {
-      name: "P1",
-      percent: 12,
-      cutoffAt: EARLY_BIRD_CUTOFF,
-      sectionNames: ["GOLD", "SILVER"],
-    };
+    // Step 2: Per-seat promotions (e.g., Early Bird where sectionNames.length > 0)
+    const perSeatPromos = promotions.filter(
+      (p) =>
+        p.sectionNames.length > 0 &&
+        at.getTime() < p.cutoffAt.getTime() &&
+        seats.length >= (p.minSeats ?? 1),
+    );
 
     let earlyBirdPoisha = 0;
-    const afterEarlyBird = seats.map((seat) => {
-      const eligible =
-        at.getTime() < earlyBirdRule.cutoffAt.getTime() &&
-        earlyBirdRule.sectionNames
-          .map((n) => n.toUpperCase())
-          .includes(seat.sectionName.toUpperCase());
+    const appliedSeatPromoNames = new Set<string>();
 
-      const eb = eligible
-        ? PricingService.roundPercentHalfUp(
-            seat.pricePoisha,
-            earlyBirdRule.percent,
-          )
-        : 0;
-      earlyBirdPoisha += eb;
-      return { seat, afterEb: seat.pricePoisha - eb };
+    const afterEarlyBird = seats.map((seat) => {
+      let bestSeatDiscount = 0;
+      let bestPromoName: string | null = null;
+
+      for (const promo of perSeatPromos) {
+        const matchesSection = promo.sectionNames.some(
+          (n) => n.toUpperCase() === seat.sectionName.toUpperCase(),
+        );
+        if (!matchesSection) continue;
+
+        const discount = PricingService.roundPercentHalfUp(
+          seat.pricePoisha,
+          promo.percent,
+        );
+        if (discount > bestSeatDiscount) {
+          bestSeatDiscount = discount;
+          bestPromoName = promo.name;
+        }
+      }
+
+      if (bestPromoName && bestSeatDiscount > 0) {
+        appliedSeatPromoNames.add(bestPromoName);
+      }
+
+      earlyBirdPoisha += bestSeatDiscount;
+      return { seat, afterEb: seat.pricePoisha - bestSeatDiscount };
     });
 
     const subtotalPoisha = grossPoisha - earlyBirdPoisha;
+    const earlyBirdLabel =
+      appliedSeatPromoNames.size > 0
+        ? [...appliedSeatPromoNames].join(", ")
+        : null;
 
-    const p2Discount =
-      seats.length >= 4
-        ? PricingService.roundPercentHalfUp(subtotalPoisha, 8)
-        : 0;
+    // Step 3: Booking-level promotion vs Coupon (pick larger; tie -> booking promo)
+    const bookingPromos = promotions.filter(
+      (p) =>
+        p.sectionNames.length === 0 &&
+        at.getTime() < p.cutoffAt.getTime() &&
+        seats.length >= (p.minSeats ?? 1),
+    );
 
-    let p3Discount = 0;
-    const activeCoupon =
-      coupon ??
-      (couponCode?.trim().toUpperCase() === "STAGE15"
-        ? {
-            code: "STAGE15",
-            percent: 15,
-            capPoisha: 60_000,
-            thresholdPoisha: 500_000,
-            cutoffAt: STAGE15_CUTOFF,
-          }
-        : null);
-
-    if (
-      activeCoupon &&
-      couponCode?.trim().toUpperCase() === activeCoupon.code.toUpperCase() &&
-      subtotalPoisha >= activeCoupon.thresholdPoisha &&
-      at.getTime() < activeCoupon.cutoffAt.getTime()
-    ) {
-      const rawP3 = PricingService.roundPercentHalfUp(
+    let bestPromoDiscount = 0;
+    let bestPromoName = "";
+    for (const promo of bookingPromos) {
+      const discount = PricingService.roundPercentHalfUp(
         subtotalPoisha,
-        activeCoupon.percent,
+        promo.percent,
       );
-      p3Discount = Math.min(rawP3, activeCoupon.capPoisha);
+      if (discount > bestPromoDiscount) {
+        bestPromoDiscount = discount;
+        bestPromoName = promo.name;
+      }
+    }
+
+    let couponDiscount = 0;
+    let matchedCouponCode = "";
+    if (
+      coupon &&
+      couponCode &&
+      couponCode.trim().toUpperCase() === coupon.code.toUpperCase() &&
+      subtotalPoisha >= coupon.thresholdPoisha &&
+      at.getTime() < coupon.cutoffAt.getTime()
+    ) {
+      const raw = PricingService.roundPercentHalfUp(
+        subtotalPoisha,
+        coupon.percent,
+      );
+      couponDiscount = Math.min(raw, coupon.capPoisha);
+      matchedCouponCode = coupon.code;
     }
 
     let discountPoisha = 0;
     let discountName = "";
-    if (p2Discount >= p3Discount && p2Discount > 0) {
-      discountPoisha = p2Discount;
-      discountName = "P2";
-    } else if (p3Discount > p2Discount) {
-      discountPoisha = p3Discount;
-      discountName = "P3";
+    if (bestPromoDiscount >= couponDiscount && bestPromoDiscount > 0) {
+      discountPoisha = bestPromoDiscount;
+      discountName = bestPromoName;
+    } else if (couponDiscount > bestPromoDiscount) {
+      discountPoisha = couponDiscount;
+      discountName = matchedCouponCode;
     }
 
     const discountedSubtotal = subtotalPoisha - discountPoisha;
 
+    // Step 4: Service fee from DB FeeRule
     const rawFee = PricingService.roundPercentHalfUp(
       discountedSubtotal,
       feeRule.percent,
@@ -150,14 +175,17 @@ const PricingService = {
       feeRule.maxPoisha,
     );
 
+    // Step 5: VAT from DB VatRule
     const vatPoisha = PricingService.roundPercentHalfUp(
       discountedSubtotal + feePoisha,
       vatRule.percent,
     );
 
+    // Step 6: Payable rounded half-up to whole BDT (100 poisha)
     const rawPayable = discountedSubtotal + feePoisha + vatPoisha;
     const payablePoisha = PricingService.roundHalfUp(rawPayable, 100) * 100;
 
+    // Net price per seat (largest remainder; tie -> rowName asc, then number asc)
     const netPoishaBySeat: Record<string, number> = {};
     if (discountPoisha === 0 || subtotalPoisha === 0) {
       for (const item of afterEarlyBird) {
@@ -200,6 +228,7 @@ const PricingService = {
     return {
       grossPoisha,
       earlyBirdPoisha,
+      earlyBirdLabel,
       subtotalPoisha,
       discountPoisha,
       discountName,
@@ -210,4 +239,6 @@ const PricingService = {
     };
   },
 };
+
+export const priceBooking = PricingService.priceBooking;
 export default PricingService;

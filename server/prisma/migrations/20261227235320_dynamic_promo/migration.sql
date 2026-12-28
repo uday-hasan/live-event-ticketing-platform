@@ -1,0 +1,5 @@
+-- AlterTable
+ALTER TABLE "FeeRule" ALTER COLUMN "percent" SET DATA TYPE DOUBLE PRECISION;
+
+-- AlterTable
+ALTER TABLE "Promotion" ADD COLUMN     "minSeats" INTEGER NOT NULL DEFAULT 1;

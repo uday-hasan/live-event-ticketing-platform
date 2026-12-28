@@ -159,6 +159,7 @@ export interface HoldPricing {
   vatPoisha: number;
   payablePoisha: number;
   netPoishaBySeat: Record<string, number>;
+  earlyBirdLabel?: string | null;
 }
 
 export interface CouponFeedback {

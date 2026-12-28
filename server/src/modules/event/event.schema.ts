@@ -60,6 +60,36 @@ function normalizeStartField(val: unknown) {
   return val;
 }
 
+const feeRuleInputSchema = z.object({
+  percent: z.number().min(0),
+  minPoisha: z.number().int().min(0),
+  maxPoisha: z.number().int().min(0),
+});
+
+const vatRuleInputSchema = z.object({
+  percent: z.number().int().min(0),
+});
+
+const refundTierInputSchema = z.object({
+  hours: z.number().int().min(0),
+  percent: z.number().int().min(0).max(100),
+});
+
+const promotionInputSchema = z.object({
+  name: z.string().trim().min(1),
+  percent: z.number().int().min(0).max(100),
+  cutoffAt: z.coerce.date(),
+  sectionNames: z.array(z.string().trim().min(1)),
+  minSeats: z.number().int().min(1).default(1),
+});
+
+const couponInputSchema = z.object({
+  code: z.string().trim().min(1),
+  percent: z.number().int().min(0).max(100),
+  capPoisha: z.number().int().min(0),
+  thresholdPoisha: z.number().int().min(0),
+  cutoffAt: z.coerce.date(),
+});
 export const eventSchema = z.preprocess(
   normalizeStartField,
   z.object({
@@ -69,6 +99,11 @@ export const eventSchema = z.preprocess(
     maxSeats: z.number().int().positive(),
     organizerId: z.string().min(1),
     sections: sectionsArraySchema,
+    feeRule: feeRuleInputSchema.optional(),
+    vatRule: vatRuleInputSchema.optional(),
+    refundTiers: z.array(refundTierInputSchema).optional(),
+    promotions: z.array(promotionInputSchema).optional(),
+    coupons: z.array(couponInputSchema).optional(),
   }),
 );
 

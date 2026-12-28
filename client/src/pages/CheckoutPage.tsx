@@ -332,7 +332,7 @@ export function CheckoutPage() {
             <input
               id="checkout-coupon"
               type="text"
-              placeholder="e.g. STAGE15"
+              placeholder="Enter promo code"
               value={couponInput}
               onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
               className="min-w-0 flex-1 rounded-xl border border-slate-500 bg-slate-900 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-400 focus:border-violet-400 focus:outline-none"
@@ -377,7 +377,10 @@ export function CheckoutPage() {
             <dd>{formatPoisha(pricing.grossPoisha)}</dd>
           </div>
           <div className="flex justify-between text-emerald-300">
-            <dt>Early Bird (P1 · 12% GOLD/SILVER)</dt>
+            <dt>
+              Early Bird
+              {pricing.earlyBirdLabel ? ` (${pricing.earlyBirdLabel})` : ""}
+            </dt>
             <dd>-{formatPoisha(pricing.earlyBirdPoisha)}</dd>
           </div>
           <div className="flex justify-between border-t border-white/10 pt-2.5 font-medium text-white">
@@ -387,22 +390,20 @@ export function CheckoutPage() {
           <div className="flex justify-between text-emerald-300">
             <dt>
               Booking Discount
-              {pricing.discountName
-                ? ` (${pricing.discountName === "P2" ? "P2 · Group 8%" : "P3 · STAGE15"})`
-                : ""}
+              {pricing.discountName ? ` (${pricing.discountName})` : ""}
             </dt>
             <dd>-{formatPoisha(pricing.discountPoisha)}</dd>
           </div>
           <div className="flex justify-between text-slate-200">
-            <dt>Service Fee (2.5%, min ৳40, max ৳150)</dt>
+            <dt>Service Fee</dt>
             <dd>{formatPoisha(pricing.feePoisha)}</dd>
           </div>
           <div className="flex justify-between text-slate-200">
-            <dt>VAT (5%)</dt>
+            <dt>VAT</dt>
             <dd>{formatPoisha(pricing.vatPoisha)}</dd>
           </div>
           <div className="flex justify-between border-t border-white/10 pt-3 text-base font-bold text-white">
-            <dt>Payable (rounded to whole BDT)</dt>
+            <dt>Payable</dt>
             <dd className="text-violet-300">
               {formatPoisha(pricing.payablePoisha)}
             </dd>

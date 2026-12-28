@@ -21,7 +21,7 @@ const auth = (...requiredRole: AuthUser["role"][]) => {
     try {
       const payload = jwt.verify(header.slice(7), env.JWT_SECRET) as AuthUser;
       req.user = payload;
-      if (requiredRole && !requiredRole.includes(payload.role))
+      if (requiredRole.length > 0 && !requiredRole.includes(payload.role))
         throw new HttpError(403, "Forbidden");
       next();
     } catch (error) {

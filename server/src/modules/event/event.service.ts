@@ -120,12 +120,75 @@ async function createSeatingTree(
 
 const EventService = {
   createEvent: async (input: EventInput) => {
-    const { sections, ...eventData } = input;
+    const {
+      sections,
+      feeRule,
+      vatRule,
+      refundTiers,
+      promotions,
+      coupons,
+      ...eventData
+    } = input;
 
     return prisma.$transaction(async (tx) => {
       const event = await tx.event.create({
         data: eventData,
       });
+
+      await tx.feeRule.create({
+        data: {
+          eventId: event.id,
+          percent: feeRule?.percent ?? 2.5,
+          minPoisha: feeRule?.minPoisha ?? 4_000,
+          maxPoisha: feeRule?.maxPoisha ?? 15_000,
+        },
+      });
+
+      await tx.vatRule.create({
+        data: {
+          eventId: event.id,
+          percent: vatRule?.percent ?? 5,
+        },
+      });
+
+      await tx.refundTier.createMany({
+        data: (
+          refundTiers ?? [
+            { hours: 72, percent: 90 },
+            { hours: 24, percent: 50 },
+          ]
+        ).map((tier) => ({
+          eventId: event.id,
+          hours: tier.hours,
+          percent: tier.percent,
+        })),
+      });
+
+      if (promotions && promotions.length > 0) {
+        await tx.promotion.createMany({
+          data: promotions.map((p) => ({
+            eventId: event.id,
+            name: p.name,
+            percent: p.percent,
+            cutoffAt: p.cutoffAt,
+            sectionNames: p.sectionNames,
+            minSeats: p.minSeats ?? 1,
+          })),
+        });
+      }
+
+      if (coupons && coupons.length > 0) {
+        await tx.coupon.createMany({
+          data: coupons.map((c) => ({
+            eventId: event.id,
+            code: c.code.toUpperCase(),
+            percent: c.percent,
+            capPoisha: c.capPoisha,
+            thresholdPoisha: c.thresholdPoisha,
+            cutoffAt: c.cutoffAt,
+          })),
+        });
+      }
 
       await createSeatingTree(tx, event.id, sections);
 
